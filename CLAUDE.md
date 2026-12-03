@@ -45,6 +45,7 @@ tests/
   test_sync.py     end-to-end sync tests (unittest)
   ui_driver.py     scripted UI session under Xvfb that saves screenshots
 packaging/         build_deb.sh, calendula.svg
+.github/workflows/ci.yml        make test on every branch push (Ubuntu 22.04 + 24.04 containers)
 .github/workflows/release.yml   on a pushed tag vX.Y.Z (must equal __version__): test on Ubuntu 22.04 + 24.04,
                    build the .deb, publish a GitHub release with notes from CHANGELOG.md
 docs/infomaniak-api.md   what we know (and assume) about the API, keep it updated
