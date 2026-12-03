@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6a13a"/>
+      <stop offset="1" stop-color="#e66100"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="18" width="104" height="98" rx="16" fill="#ffffff" stroke="#c6c6c6" stroke-width="2"/>
+  <path d="M28 18h72a16 16 0 0 1 16 16v12H12V34a16 16 0 0 1 16-16z" fill="url(#top)"/>
+  <rect x="36" y="8" width="8" height="22" rx="4" fill="#5e5c64"/>
+  <rect x="84" y="8" width="8" height="22" rx="4" fill="#5e5c64"/>
+  <g transform="translate(64 81)">
+    <g fill="#f5a623">
+      <ellipse rx="7" ry="17" transform="rotate(0) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(45) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(90) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(135) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(180) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(225) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(270) translate(0 -14)"/>
+      <ellipse rx="7" ry="17" transform="rotate(315) translate(0 -14)"/>
+    </g>
+    <circle r="10" fill="#b5520b"/>
+    <circle r="5" fill="#7a3306"/>
+  </g>
+</svg>
