@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+build/
+*.deb
+calendula-probe.json
+.claude/settings.local.json
+.ruff_cache/
+.venv/

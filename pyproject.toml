@@ -1,0 +1,16 @@
+# Metadata and tool config only. Calendula is installed as a .deb (packaging/build_deb.sh),
+# and its dependencies come from apt, not pip.
+[project]
+name = "calendula"
+dynamic = ["version"]
+description = "Native GTK calendar for Infomaniak kSuite with offline two-way sync and kMeet"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E402", "E731", "B008"]

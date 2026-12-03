@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make test)",
+      "Bash(make lint)",
+      "Bash(make ui-check)",
+      "Bash(make deb)",
+      "Bash(make clean)",
+      "Bash(/usr/bin/python3 -m unittest:*)",
+      "Bash(python3 -m unittest:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(ruff:*)"
+    ],
+    "ask": [
+      "Bash(make run)",
+      "Bash(make install)",
+      "Bash(sudo:*)",
+      "Bash(git push:*)",
+      "Bash(calendula --probe)"
+    ],
+    "deny": [
+      "Read(~/.config/calendula/token)",
+      "Read(~/.local/share/calendula/**)",
+      "Bash(calendula --forget-token)",
+      "Bash(secret-tool:*)"
+    ]
+  }
+}
