@@ -2,6 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -32,6 +33,17 @@ class CalendulaApp(Gtk.Application):
                             format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         from .ui.common import install_css
         install_css()
+        # Run from source, the icon is not installed: use packaging/calendula.svg.
+        # Appended, so an installed icon still wins.
+        self.notify_icon = "calendula"
+        src_icons = Path(__file__).resolve().parent.parent / "packaging"
+        if (src_icons / "calendula.svg").is_file():
+            Gtk.IconTheme.get_default().append_search_path(str(src_icons))
+            info = Gtk.IconTheme.get_default().lookup_icon("calendula", 48, 0)
+            if info and (info.get_filename() or "").startswith(str(src_icons)):
+                # not installed: the notification daemon can't see our search path, give it the file
+                self.notify_icon = str(src_icons / "calendula.svg")
+        Gtk.Window.set_default_icon_name("calendula")
         self.settings = Settings()
         self.store = Store()
         self.engine = SyncEngine(self.store, self.settings, secrets.get_token,
@@ -164,7 +176,7 @@ class CalendulaApp(Gtk.Application):
             when += f" · in {delta} min" if delta > 0 else " · now"
         body = when + (f"\n{ev.location}" if ev.location else "")
         try:
-            n = Notify.Notification.new(ev.title or "Event", body, "calendula")
+            n = Notify.Notification.new(ev.title or "Event", body, self.notify_icon)
             n.set_urgency(Notify.Urgency.NORMAL)
             if ev.meet_url:
                 n.add_action("join", "Join kMeet", lambda n_, a, url: Gio.AppInfo.launch_default_for_uri(url, None),
