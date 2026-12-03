@@ -1,16 +1,23 @@
 # Calendula
 
+[![CI](https://github.com/emilbolet/calendual/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emilbolet/calendual/actions/workflows/ci.yml)
+
 A native GTK calendar for Linux Mint that syncs both ways with your Infomaniak kSuite calendar
 and creates kMeet video meetings. Everything is kept in a local database, so it works offline;
 changes are sent to Infomaniak when you're back online.
 
 ## Install
 
-Double-click `calendula_0.1.0_all.deb` and click **Install Package**. Or install from a terminal:
+Download `calendula_<version>_all.deb` from the
+[latest release](https://github.com/emilbolet/calendual/releases/latest), then double-click it
+and click **Install Package**. Or install it from a terminal, in the folder you saved it to:
 
-    sudo apt install ./calendula_0.1.0_all.deb
+    sudo apt install ./calendula_*_all.deb
 
 Then open **Calendula** from the Mint menu (Office → Calendula).
+
+To upgrade, quit Calendula (menu → Quit) and install the newer `.deb` the same way. Your account,
+events and settings are kept.
 
 To uninstall: `sudo apt remove calendula`. Your local data is in `~/.local/share/calendula`,
 and your settings are in `~/.config/calendula`.
