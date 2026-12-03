@@ -59,6 +59,41 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(self.store.calendars()), 2)
         self.assertTrue(self.store.contacts())
 
+    def test_pull_respects_list_range_limit(self):
+        # Real API: a from/to range of 92 days or more is refused with 422 (31 days works).
+        far = self.today + timedelta(days=300, hours=9)
+        self.fake.add(calendar_id=101, title="Far ahead", start=wall(far), end=wall(far + timedelta(hours=1)))
+        self.assertEqual(self.sync(), "ok")
+        self.assertEqual([e.title for e in self.store.events()], ["Far ahead"])
+        lists = [q for m, path, q, _ in self.fake.log if m == "GET" and path == "/1/calendar/pim/event"]
+        self.assertTrue(lists)
+        for q in lists:
+            a = datetime.strptime(q["from"], "%Y-%m-%d %H:%M:%S")
+            b = datetime.strptime(q["to"], "%Y-%m-%d %H:%M:%S")
+            self.assertLessEqual((b - a).days, 31, q)
+
+    def test_pull_keeps_attendees(self):
+        # Real API: the event list has no attendees, only GET /event/{id} has them.
+        t = self.today + timedelta(days=2, hours=9)
+        guests = [{"className": "Attendee", "address": "me@example.com", "name": "Me Myself",
+                   "state": "ACCEPTED", "organizer": True},
+                  {"className": "Attendee", "address": "anna@example.com", "name": "Anna Jensen",
+                   "state": "NEEDS-ACTION", "organizer": False}]
+        sid = self.fake.add(calendar_id=101, title="Meeting", start=wall(t), end=wall(t + timedelta(hours=1)),
+                            attendees=guests)
+        self.assertEqual(self.sync(), "ok")
+        row = self.store.by_server_id(sid)
+        self.assertEqual(len(self.store.get(row["local_id"]).attendees), 2, "attendees after first pull")
+        # Editing the title must not touch the guests on the server, also after further pulls.
+        ev = self.store.get(row["local_id"])
+        ev.title = "Meeting (moved room)"
+        self.store.save_local(ev)
+        self.assertEqual(self.sync(), "ok")
+        self.assertEqual(self.sync(), "ok")
+        self.assertEqual([a["address"] for a in self.fake.events[sid]["attendees"]],
+                         ["me@example.com", "anna@example.com"])
+        self.assertEqual(len(self.store.get(row["local_id"]).attendees), 2, "attendees after later pulls")
+
     def test_offline_create_then_sync(self):
         self.online = False
         self.assertEqual(self.sync(), "offline")

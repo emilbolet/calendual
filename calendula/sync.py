@@ -28,7 +28,7 @@ MERGE_FIELDS = ("calendar_id", "title", "start", "end", "all_day", "tz", "locati
                 "rrule", "exdates", "attendees", "meet_url", "freebusy", "private")
 PAST_DAYS = 180
 FUTURE_DAYS = 540
-CHUNK_DAYS = 92
+CHUNK_DAYS = 28   # the real API refuses long from/to ranges (31 days ok, 92 not); 28 < any month
 
 
 def raw_hash(obj):
@@ -307,12 +307,15 @@ class SyncEngine:
         for sid, items in seen.items():
             first = items[0]
             recurring = len(items) > 1 or bool(first.get("rrule")) or bool(first.get("recurrence_id"))
-            if recurring:
+            # The real list answer has no attendees: fetch the full event (only when it changed).
+            if recurring or "attendees" not in first:
                 h = "R" + raw_hash(sorted((json.dumps(i, sort_keys=True, default=str) for i in items)))
                 row = self.store.by_server_id(sid)
                 if row and (row["dirty"] or row["server_hash"] == h):
                     continue
-                raw = self._fetch(api, sid) or first
+                raw = self._fetch(api, sid)
+                if raw is None:   # GET failed: keep the list copy for now, retry next pull
+                    raw, h = first, ""
             else:
                 h = raw_hash(first)
                 raw = first

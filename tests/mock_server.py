@@ -13,6 +13,29 @@ from dateutil import rrule as du_rrule
 TOKEN = "test-token"
 
 
+MAX_LIST_DAYS = 31   # real API: 31 days worked, 92 refused (exact limit unknown, stay strict)
+
+
+def list_params_error(frm, to):
+    """The 422 body the real API sends for a bad event-list request, or None."""
+    errors = []
+    for name, v in (("from", frm), ("to", to)):
+        try:
+            datetime.strptime(v or "", "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            errors.append({"code": "validation_rule_date_format",
+                           "description": f"The {name} field must match the format Y-m-d H:i:s.",
+                           "context": {"attribute": name}})
+    if errors:
+        return {"result": "error", "error": {"code": "validation_failed", "description": "Validation failed",
+                                             "errors": errors}}
+    a = datetime.strptime(frm, "%Y-%m-%d %H:%M:%S")
+    b = datetime.strptime(to, "%Y-%m-%d %H:%M:%S")
+    if b - a > timedelta(days=MAX_LIST_DAYS):
+        return {"result": "error", "error": {"code": "validation_failed", "description": "Validation failed"}}
+    return None
+
+
 class FakeInfomaniak:
     def __init__(self):
         self.calendars = [
@@ -69,6 +92,8 @@ class FakeInfomaniak:
                                         (occ + (e - s)).strftime("%Y-%m-%d %H:%M:%S")))
             elif s < b and e > a:
                 res.append(self.out(ev))
+        for o in res:   # like the real API: the list has no attendees, only GET /event/{id} has them
+            o.pop("attendees", None)
         return res
 
 
@@ -107,6 +132,9 @@ def make_handler(fake):
                 if p == "/1/calendar/pim/contact/all":
                     return ok(fake.contacts)
                 if p == "/1/calendar/pim/event" and method == "GET":
+                    err = list_params_error(q.get("from"), q.get("to"))
+                    if err:
+                        return self._send(422, err)
                     return ok(fake.list(q["calendar_id"], q["from"], q["to"]))
                 if p == "/1/calendar/pim/event" and method == "POST":
                     for k in ("title", "start", "end", "calendar_id"):

@@ -28,6 +28,28 @@ def _redact(obj):
     return obj
 
 
+def _redact_emails(obj):
+    if isinstance(obj, dict):
+        return {k: _redact_emails(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact_emails(x) for x in obj]
+    if isinstance(obj, str) and "@" in obj:
+        return "<redacted-email>"
+    return obj
+
+
+def _error_info(e):
+    """ApiError -> dict with the server answer, which names the field that failed.
+    Error texts are kept (they are the point); only e-mail addresses are hidden."""
+    info = {"error": str(e), "status": e.status}
+    if e.body:
+        try:
+            info["body"] = _redact_emails(json.loads(e.body))
+        except (ValueError, TypeError):
+            info["body"] = "<not JSON>"
+    return info
+
+
 def probe():
     from .api import InfomaniakAPI, ApiError
     from .secrets import get_token
@@ -43,18 +65,23 @@ def probe():
             out[key] = _redact(fn())
             return out[key]
         except ApiError as e:
-            out[key] = {"error": str(e), "status": e.status}
+            out[key] = _error_info(e)
             return None
 
-    prof = attempt("profile", api.profile)
-    tz = (((prof or {}).get("preferences") or {}).get("timezone") or {}).get("name") or "UTC"
+    try:
+        raw_prof = api.profile()
+        tz = ((raw_prof.get("preferences") or {}).get("timezone") or {}).get("name") or "UTC"
+        out["profile"] = _redact(raw_prof)
+        out["profile_timezone_name"] = tz
+    except ApiError as e:
+        out["profile"] = _error_info(e)
+        tz = "UTC"
     cals = attempt("calendars", api.calendars) or []
     if cals:
         cid = cals[0].get("id")
         now = datetime.now()
-        try:
-            items = api.events(cid, (now - timedelta(days=60)).strftime("%Y-%m-%d 00:00:00"),
-                               (now + timedelta(days=120)).strftime("%Y-%m-%d 00:00:00"))
+
+        def sample(items):
             out["events_count"] = len(items)
             out["events_sample"] = _redact(items[:4])
             if items:
@@ -64,8 +91,31 @@ def probe():
                 rid = rec[0]["id"]
                 out["recurring_list_items"] = _redact([i for i in items if i.get("id") == rid][:4])
                 attempt("recurring_get", lambda: api.event(rid))
+
+        try:
+            # same range size as the sync (CHUNK_DAYS): the API refuses long ranges
+            sample(api.events(cid, (now - timedelta(days=14)).strftime("%Y-%m-%d 00:00:00"),
+                              (now + timedelta(days=14)).strftime("%Y-%m-%d 00:00:00")))
         except ApiError as e:
-            out["events"] = {"error": str(e), "status": e.status}
+            out["events"] = _error_info(e)
+            # Find out which part of the list request the server rejects.
+            today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            variants = {
+                "7_days": (today, today + timedelta(days=7), "%Y-%m-%d %H:%M:%S"),
+                "92_days_like_sync": (today - timedelta(days=92), today, "%Y-%m-%d %H:%M:%S"),
+                "31_days": (today, today + timedelta(days=31), "%Y-%m-%d %H:%M:%S"),
+                "7_days_iso_T": (today, today + timedelta(days=7), "%Y-%m-%dT%H:%M:%S"),
+                "7_days_date_only": (today, today + timedelta(days=7), "%Y-%m-%d"),
+            }
+            tries = out["events_variants"] = {}
+            for name, (a, b, fmt) in variants.items():
+                try:
+                    items = api.events(cid, a.strftime(fmt), b.strftime(fmt))
+                    tries[name] = {"from": a.strftime(fmt), "to": b.strftime(fmt), "count": len(items)}
+                    if "events_sample" not in out:
+                        sample(items)
+                except ApiError as e2:
+                    tries[name] = dict(_error_info(e2), **{"from": a.strftime(fmt), "to": b.strftime(fmt)})
     attempt("contacts_count", lambda: len(api.contacts()))
     path = Path.home() / "calendula-probe.json"
     path.write_text(json.dumps(out, indent=2, default=str))
