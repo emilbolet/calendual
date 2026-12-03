@@ -76,9 +76,9 @@ class TimeGridView(Gtk.Box):
     LANE_H = 22
     SNAP = 15
 
-    def __init__(self, ctl, ndays):
+    def __init__(self, ctl, ndays, workweek=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.ctl, self.ndays = ctl, ndays
+        self.ctl, self.ndays, self.workweek = ctl, ndays, workweek
         self.anchor = date.today()
         self.header = Gtk.DrawingArea()
         self.header.add_events(PRESS_MASK)
@@ -112,7 +112,10 @@ class TimeGridView(Gtk.Box):
     def first_day(self):
         if self.ndays == 1:
             return self.anchor
-        return week_start_of(self.anchor, self.ctl.week_start)
+        first = week_start_of(self.anchor, self.ctl.week_start)
+        if self.workweek:   # Monday–Friday of that week, whatever day the week starts on
+            first += timedelta(days=-first.weekday() % 7)
+        return first
 
     def days(self):
         f = self.first_day()
@@ -133,7 +136,7 @@ class TimeGridView(Gtk.Box):
         return f"{a.strftime('%b')} – {b.strftime('%b %Y')} · week {wk}"
 
     def step(self, direction):
-        self.anchor += timedelta(days=self.ndays * direction)
+        self.anchor += timedelta(days=(1 if self.ndays == 1 else 7) * direction)
 
     def _tick(self):
         self.grid.queue_draw()

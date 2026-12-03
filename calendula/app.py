@@ -188,7 +188,7 @@ class CalendulaApp(Gtk.Application):
 
     def _shortcuts(self):
         text = ("Ctrl+N  New event\nCtrl+M  New kMeet meeting\nCtrl+R  Sync now\n"
-                "← / →  Previous / next\nT  Today\nD / W / M  Day / week / month view\n"
+                "← / →  Previous / next\nT  Today\nD / X / W / M  Day / work week / week / month view\n"
                 "Ctrl+,  Preferences\nCtrl+Q  Quit\n\n"
                 "Mouse: drag an event to move it, drag its bottom edge to change the end time, "
                 "drag across empty time to create an event, double-click an empty slot for a 1-hour event.")

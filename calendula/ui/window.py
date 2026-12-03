@@ -51,7 +51,7 @@ class MainWindow(Gtk.ApplicationWindow):
         switch.get_style_context().add_class("linked")
         self.view_buttons = {}
         group = None
-        for key, label in (("day", "Day"), ("week", "Week"), ("month", "Month")):
+        for key, label in (("day", "Day"), ("workweek", "Work week"), ("week", "Week"), ("month", "Month")):
             rb = Gtk.RadioButton.new_with_label_from_widget(group, label)
             rb.set_mode(False)
             group = group or rb
@@ -136,7 +136,8 @@ class MainWindow(Gtk.ApplicationWindow):
         paned.pack1(side, False, False)
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
-        self.views = {"day": TimeGridView(self, 1), "week": TimeGridView(self, 7), "month": MonthView(self)}
+        self.views = {"day": TimeGridView(self, 1), "workweek": TimeGridView(self, 5, workweek=True),
+                      "week": TimeGridView(self, 7), "month": MonthView(self)}
         for k, v in self.views.items():
             self.stack.add_named(v, k)
         frame = Gtk.Frame(shadow_type=Gtk.ShadowType.NONE)
@@ -239,7 +240,7 @@ class MainWindow(Gtk.ApplicationWindow):
         for v in self.views.values():
             v.anchor = d
         self.refresh_view()
-        if self.current in ("day", "week") and d == date.today():
+        if self.current in ("day", "workweek", "week") and d == date.today():
             self.view.scroll_to_hour(max(0, datetime.now().hour - 2))
 
     def step(self, direction):
@@ -485,6 +486,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.view_buttons["day"].set_active(True)
         elif k in ("w", "W"):
             self.view_buttons["week"].set_active(True)
+        elif k in ("x", "X"):
+            self.view_buttons["workweek"].set_active(True)
         elif k in ("m", "M"):
             self.view_buttons["month"].set_active(True)
         else:

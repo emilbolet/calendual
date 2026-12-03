@@ -92,6 +92,22 @@ step(lambda: win().resize(1360, 860), 2500)        # wait for first sync
 step(lambda: win().view_buttons["week"].set_active(True), 600)
 step(lambda: win().view.scroll_to_hour(7), 400)
 step(shot("1-week"))
+step(lambda: win().view_buttons["workweek"].set_active(True), 600)
+
+
+def check_workweek():
+    days = win().view.days()
+    if [d.weekday() for d in days] != [0, 1, 2, 3, 4] or days[0] != monday:
+        errors.append(f"work week shows {days}, expected Monday–Friday of this week")
+    win().step(1)
+    if win().view.days()[0] != monday + timedelta(days=7):
+        errors.append(f"work week → went to {win().view.days()[0]}, expected next Monday")
+    win().step(-1)
+
+
+step(check_workweek, 300)
+step(lambda: win().view.scroll_to_hour(7), 400)
+step(shot("1b-workweek"))
 step(lambda: os.system(f"import -window root {OUT}/0-root.png"), 1500)
 step(lambda: win().view_buttons["month"].set_active(True))
 step(shot("2-month"))
