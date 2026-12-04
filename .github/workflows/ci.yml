@@ -28,11 +28,9 @@ jobs:
       - run: make test
 
   # The toolkit-free core (api, model, store, sync) and calendula/system on Windows and macOS.
-  # Groundwork for the cross-platform port: not blocking until it has been seen green.
   test-other-os:
     name: Core tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
