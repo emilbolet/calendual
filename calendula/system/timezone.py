@@ -13,8 +13,10 @@ from pathlib import Path
 
 from . import OS
 
-# Windows zone id -> IANA, from CLDR windowsZones.xml (territory "001"). Covers the zones people actually
-# use; an unknown one falls back to UTC (and the log says so).
+# Windows zone id -> IANA, from CLDR windowsZones.xml (territory "001"), but with current canonical names
+# (Europe/Kyiv, not Europe/Kiev): Ubuntu 24.04 moved the old aliases to tzdata-legacy. Covers the zones
+# people actually use; an unknown one falls back to UTC. Windows only names a region ("Romance Standard
+# Time"), so a user in Copenhagen gets Europe/Paris: same rules, different city.
 WINDOWS_TO_IANA = {
     "UTC": "Etc/UTC",
     "GMT Standard Time": "Europe/London",
@@ -24,7 +26,7 @@ WINDOWS_TO_IANA = {
     "Romance Standard Time": "Europe/Paris",
     "Central European Standard Time": "Europe/Warsaw",
     "E. Europe Standard Time": "Europe/Chisinau",
-    "FLE Standard Time": "Europe/Kiev",
+    "FLE Standard Time": "Europe/Kyiv",
     "GTB Standard Time": "Europe/Bucharest",
     "Belarus Standard Time": "Europe/Minsk",
     "Kaliningrad Standard Time": "Europe/Kaliningrad",
@@ -80,7 +82,7 @@ WINDOWS_TO_IANA = {
     "Atlantic Standard Time": "America/Halifax",
     "Newfoundland Standard Time": "America/St_Johns",
     "Pacific SA Standard Time": "America/Santiago",
-    "Argentina Standard Time": "America/Buenos_Aires",
+    "Argentina Standard Time": "America/Argentina/Buenos_Aires",
     "E. South America Standard Time": "America/Sao_Paulo",
 }
 

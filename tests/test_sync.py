@@ -16,7 +16,7 @@ if os.name != "nt":
 
 from tests.mock_server import FakeInfomaniak, serve, TOKEN   # noqa: E402
 from calendula.api import InfomaniakAPI                        # noqa: E402
-from calendula.config import Settings                          # noqa: E402
+from calendula.config import Settings, LOCAL_TZ_NAME           # noqa: E402
 from calendula.model import Event, occurrences, local_aware     # noqa: E402
 from calendula.store import Store                              # noqa: E402
 from calendula.sync import SyncEngine                          # noqa: E402
@@ -40,6 +40,7 @@ class SyncTests(unittest.TestCase):
 
     def tearDown(self):
         self.srv.shutdown()
+        self.store.close()
         self.tmp.cleanup()
 
     def sync(self):
@@ -109,7 +110,7 @@ class SyncTests(unittest.TestCase):
         srv = [e for e in self.fake.events.values() if e["title"] == "Offline idea"]
         self.assertEqual(len(srv), 1)
         self.assertEqual(srv[0]["start"], wall(self.today + timedelta(days=2, hours=14)))
-        self.assertEqual(srv[0]["timezone_start"], "Europe/Copenhagen")
+        self.assertEqual(srv[0]["timezone_start"], LOCAL_TZ_NAME)   # Europe/Paris on Windows CI
         self.assertIsNotNone(self.store.get(ev.local_id).server_id)
 
     def test_three_way_merge(self):

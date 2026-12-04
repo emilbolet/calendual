@@ -55,6 +55,11 @@ class Store:
             self._db.executescript(SCHEMA)
         self.revision = 0   # bumped on every change, lets the UI cache occurrences
 
+    def close(self):
+        """Close the database (Windows will not delete or move a file that is still open)."""
+        with self._lock:
+            self._db.close()
+
     def _x(self, sql, args=()):
         """Run a statement and fetch its rows while holding the lock, so the
         sync thread and the UI thread never share a live cursor."""
