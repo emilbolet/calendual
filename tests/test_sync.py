@@ -10,7 +10,9 @@ import unittest
 from datetime import datetime, timedelta, date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ["TZ"] = "Europe/Copenhagen"
+if os.name != "nt":
+    os.environ["TZ"] = "Europe/Copenhagen"
+# Windows' C runtime cannot read IANA names in TZ: CI sets the system zone with tzutil instead.
 
 from tests.mock_server import FakeInfomaniak, serve, TOKEN   # noqa: E402
 from calendula.api import InfomaniakAPI                        # noqa: E402

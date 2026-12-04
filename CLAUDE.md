@@ -27,8 +27,10 @@ only exists for the system Python.
 calendula/
   __init__.py      version, APP_ID
   __main__.py      CLI: --background, --probe, --forget-token, --version
-  config.py        XDG paths, Settings (JSON), local time zone, API_BASE (env CALENDULA_API_BASE)
-  secrets.py       API token in libsecret keyring; 0600 file fallback; env CALENDULA_TOKEN overrides
+  config.py        paths (from system/paths), Settings (JSON), local time zone, API_BASE (env CALENDULA_API_BASE)
+  secrets.py       API token via system/keyring; 0600 file fallback; env CALENDULA_TOKEN overrides
+  system/          OS services, no GTK: paths, timezone, keyring (libsecret/Keychain/Credential Manager),
+                   autostart (.desktop/LaunchAgent/Run key). Groundwork for Windows/macOS; tests/test_system.py
   api.py           InfomaniakAPI (urllib). Errors: NetworkError (offline/5xx/429), AuthError (401/403), NotFound, ApiError
   model.py         Event dataclass, from_api/to_api, attendees, recurrence expansion (dateutil), rrule presets
   store.py         SQLite (WAL): calendars, events (+dirty/deleted/kmeet/error flags), contacts, meta, fired reminders
@@ -38,11 +40,12 @@ calendula/
   ui/views.py      TimeGridView (day/week) and MonthView, cairo-drawn, drag & drop
   ui/editor.py     EventEditor dialog
   ui/popover.py    event details card
-  ui/dialogs.py    AccountDialog (token), PreferencesDialog, autostart
+  ui/dialogs.py    AccountDialog (token), PreferencesDialog
   ui/common.py     Theme colours from GTK style context, drawing helpers, CSS
 tests/
   mock_server.py   FakeInfomaniak + HTTP server mimicking the API (run directly for a demo dataset)
   test_sync.py     end-to-end sync tests (unittest)
+  test_system.py   calendula/system for all three OSes (fakes for winreg, `security`)
   ui_driver.py     scripted UI session under Xvfb that saves screenshots
 packaging/         build_deb.sh, calendula.svg
 .github/workflows/ci.yml        make test on every branch push (Ubuntu 22.04 + 24.04 containers)

@@ -1,14 +1,12 @@
 """Account (API token) and preferences dialogs."""
 
-import os
-import shutil
 import threading
-from pathlib import Path
 
 from gi.repository import Gtk, Gio, GLib
 
 from .. import secrets
 from ..api import InfomaniakAPI, ApiError, AuthError, NetworkError
+from ..system.autostart import set_autostart
 from ..config import MANAGER_URL, TOKEN_HELP, TOKEN_SCOPES
 from .editor import REMINDERS
 
@@ -32,7 +30,7 @@ class AccountDialog(Gtk.Dialog):
             "2.  Click <b>Create a token</b> and tick these scopes:\n"
             f"      <tt>{TOKEN_SCOPES}</tt>\n"
             "3.  Confirm with your password, then copy the token and paste it below.\n\n"
-            "The token is kept in your desktop keyring (the same place as your Wi-Fi passwords).")
+            f"The token is kept in {secrets.where()}.")
         box.pack_start(intro, False, False, 0)
         links = Gtk.Box(spacing=8)
         for label, url in (("Open Infomaniak Manager", MANAGER_URL), ("Infomaniak's guide to tokens", TOKEN_HELP)):
@@ -97,20 +95,6 @@ class AccountDialog(Gtk.Dialog):
             self.on_connected()
             GLib.timeout_add(1200, lambda: (self.destroy(), False)[1])
         return False
-
-
-AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "calendula.desktop"
-
-
-def set_autostart(enabled):
-    if enabled:
-        AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-        AUTOSTART.write_text(
-            "[Desktop Entry]\nType=Application\nName=Calendula\nExec=calendula --background\n"
-            "Icon=calendula\nX-GNOME-Autostart-enabled=true\nNoDisplay=false\n"
-            "Comment=Calendar reminders\n")
-    elif AUTOSTART.exists():
-        AUTOSTART.unlink()
 
 
 class PreferencesDialog(Gtk.Dialog):

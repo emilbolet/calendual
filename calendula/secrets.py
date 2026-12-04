@@ -1,39 +1,35 @@
-"""Store the Infomaniak API token in the desktop keyring (libsecret).
+"""Store the Infomaniak API token in the OS credential store (see system/keyring.py).
 
-Falls back to a file readable only by the user if no keyring is available.
+Falls back to a file readable only by the user if no credential store is available.
 """
 
 import logging
 import os
 
 from .config import CONFIG_DIR
+from .system import keyring
 
 log = logging.getLogger(__name__)
 _FALLBACK = CONFIG_DIR / "token"
-_ATTRS = {"account": "default"}
 
-try:
-    import gi
-    gi.require_version("Secret", "1")
-    from gi.repository import Secret
-    _SCHEMA = Secret.Schema.new(
-        "org.calendula.Token", Secret.SchemaFlags.NONE,
-        {"account": Secret.SchemaAttributeType.STRING})
-except (ImportError, ValueError):  # libsecret bindings missing
-    Secret = None
-    _SCHEMA = None
+
+def where():
+    """Where a saved token ends up, in words for the account dialog."""
+    kr = keyring.backend()
+    return kr.where if kr else "a private file in your settings folder"
 
 
 def get_token():
     env = os.environ.get("CALENDULA_TOKEN")
     if env:
         return env
-    if Secret is not None:
+    kr = keyring.backend()
+    if kr is not None:
         try:
-            tok = Secret.password_lookup_sync(_SCHEMA, _ATTRS, None)
+            tok = kr.get()
             if tok:
                 return tok
-        except Exception as e:  # keyring locked / not running
+        except keyring.KeyringError as e:  # keyring locked / not running
             log.warning("Keyring lookup failed: %s", e)
     try:
         return _FALLBACK.read_text().strip() or None
@@ -43,18 +39,17 @@ def get_token():
 
 def set_token(token):
     """Returns 'keyring' or 'file' depending on where the token was stored."""
-    if Secret is not None:
+    kr = keyring.backend()
+    if kr is not None:
         try:
-            ok = Secret.password_store_sync(
-                _SCHEMA, _ATTRS, Secret.COLLECTION_DEFAULT,
-                "Calendula – Infomaniak API token", token, None)
-            if ok:
-                if _FALLBACK.exists():
-                    _FALLBACK.unlink()
-                return "keyring"
-        except Exception as e:
+            kr.set(token)
+            if _FALLBACK.exists():
+                _FALLBACK.unlink()
+            return "keyring"
+        except keyring.KeyringError as e:
             log.warning("Keyring store failed, using file fallback: %s", e)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # 0600 on Linux/macOS; on Windows the mode is ignored but the profile folder is private to the user
     fd = os.open(_FALLBACK, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(token)
@@ -62,10 +57,11 @@ def set_token(token):
 
 
 def clear_token():
-    if Secret is not None:
+    kr = keyring.backend()
+    if kr is not None:
         try:
-            Secret.password_clear_sync(_SCHEMA, _ATTRS, None)
-        except Exception:
+            kr.clear()
+        except keyring.KeyringError:
             pass
     if _FALLBACK.exists():
         _FALLBACK.unlink()

@@ -6,13 +6,10 @@ import threading
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .system import paths, timezone
 
-def _xdg(var, default):
-    return Path(os.environ.get(var) or (Path.home() / default))
-
-
-CONFIG_DIR = _xdg("XDG_CONFIG_HOME", ".config") / "calendula"
-DATA_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "calendula"
+CONFIG_DIR = paths.config_dir()
+DATA_DIR = paths.data_dir()
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 DB_FILE = DATA_DIR / "calendula.sqlite3"
 LOG_FILE = DATA_DIR / "calendula.log"
@@ -37,27 +34,7 @@ DEFAULTS = {
 }
 
 
-def local_tz_name():
-    tz = os.environ.get("TZ", "").lstrip(":")
-    if tz and "/" in tz:
-        return tz
-    try:
-        link = os.readlink("/etc/localtime")
-        i = link.find("zoneinfo/")
-        if i >= 0:
-            return link[i + len("zoneinfo/"):]
-    except OSError:
-        pass
-    try:
-        name = Path("/etc/timezone").read_text().strip()
-        if name:
-            return name
-    except OSError:
-        pass
-    return "UTC"
-
-
-LOCAL_TZ_NAME = local_tz_name()
+LOCAL_TZ_NAME = timezone.local_tz_name()
 try:
     LOCAL_TZ = ZoneInfo(LOCAL_TZ_NAME)
 except Exception:  # unknown zone name

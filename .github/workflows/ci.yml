@@ -26,3 +26,26 @@ jobs:
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q make python3 python3-dateutil tzdata
       - run: make test
+
+  # The toolkit-free core (api, model, store, sync) and calendula/system on Windows and macOS.
+  # Groundwork for the cross-platform port: not blocking until it has been seen green.
+  test-other-os:
+    name: Core tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["windows-latest", "macos-latest"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install python-dateutil tzdata
+      - name: Use the test time zone (Windows)
+        if: runner.os == 'Windows'
+        run: tzutil /s "Romance Standard Time"
+      - name: Test
+        run: python -m unittest tests.test_sync tests.test_system -v
