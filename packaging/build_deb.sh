@@ -48,7 +48,7 @@ Section: gnome
 Priority: optional
 Architecture: all
 Installed-Size: $SIZE
-Depends: python3 (>= 3.10), python3-pyqt6, libqt6svg6, python3-gi, gir1.2-notify-0.7, gir1.2-secret-1, python3-dateutil, tzdata
+Depends: python3 (>= 3.12), python3-pyqt6, libqt6svg6, python3-gi, gir1.2-notify-0.7, gir1.2-secret-1, python3-dateutil, tzdata
 Recommends: gnome-keyring, qt6-gtk-platformtheme
 Maintainer: Calendula <calendula@localhost>
 Description: Calendar for Infomaniak kSuite with offline two-way sync

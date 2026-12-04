@@ -8,6 +8,8 @@ changes are sent to Infomaniak when you're back online.
 
 ## Install
 
+Calendula needs Linux Mint 22 or newer (Ubuntu 24.04 or newer). On Mint 21, use version 0.1.x.
+
 Download `calendula_<version>_all.deb` from the
 [latest release](https://github.com/emilbolet/calendual/releases/latest), then double-click it
 and click **Install Package**. Or install it from a terminal, in the folder you saved it to:

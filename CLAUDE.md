@@ -5,7 +5,8 @@ works offline, and creates kMeet video meetings. Python. On Linux there are no p
 comes from Debian/Ubuntu packages (PyQt6 from apt), so the app ships as a single `.deb`. Windows and macOS
 builds (not packaged yet) bundle Python with PySide6.
 
-Target: Linux Mint 22 (Ubuntu 24.04 base, Python 3.12, PyQt6 6.6). Must stay compatible with Python 3.10 (Mint 21).
+Target: Linux Mint 22 or newer (Ubuntu 24.04 base, Python 3.12, PyQt6 6.6). Mint 21 / Ubuntu 22.04 is not
+supported: it has no python3-pyqt6 (its users stay on the GTK 0.1.x releases from main).
 Windows and macOS: Python 3.12 + PySide6.
 
 ## Commands
@@ -54,9 +55,9 @@ tests/
   test_system.py   calendula/system for all three OSes (fakes for winreg, `security`)
   ui_driver.py     scripted UI session (offscreen) with real mouse events; saves screenshots, exits 1 on errors
 packaging/         build_deb.sh, calendula.svg
-.github/workflows/ci.yml        every branch push: make test + ui-check on Ubuntu 22.04/24.04 (PyQt6 from apt),
+.github/workflows/ci.yml        every branch push: make test + ui-check on Ubuntu 24.04 (PyQt6 from apt),
                    unit tests + UI run on Windows/macOS (PySide6)
-.github/workflows/release.yml   on a pushed tag vX.Y.Z (must equal __version__): test on Ubuntu 22.04 + 24.04,
+.github/workflows/release.yml   on a pushed tag vX.Y.Z (must equal __version__): run ci.yml,
                    build the .deb, publish a GitHub release with notes from CHANGELOG.md
 docs/infomaniak-api.md   what we know (and assume) about the API, keep it updated
 ```

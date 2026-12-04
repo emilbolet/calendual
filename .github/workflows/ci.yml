@@ -18,8 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 22.04 = Python 3.10 (Mint 21), 24.04 = Python 3.12 (Mint 22)
-        image: ["ubuntu:22.04", "ubuntu:24.04"]
+        # 24.04 = Python 3.12 (Mint 22). Ubuntu 22.04 / Mint 21 has no python3-pyqt6: not supported
+        # by the Qt version (Mint 21 users stay on the GTK 0.1.x releases).
+        image: ["ubuntu:24.04"]
     container: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v7
