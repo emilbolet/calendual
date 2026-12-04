@@ -22,9 +22,10 @@ run-mock:
 	CALENDULA_API_BASE=http://127.0.0.1:8765 CALENDULA_TOKEN=test-token \
 	$(PY) -m calendula; kill `cat build/mock.pid` 2>/dev/null; rm -f build/mock.pid
 
+# Qt's offscreen platform: no display or Xvfb needed. CALENDULA_QT=pyside6 tests the other binding.
 ui-check:
 	@rm -rf build/shots && mkdir -p build/shots
-	dbus-run-session -- xvfb-run -a -s "-screen 0 1400x900x24" $(PY) tests/ui_driver.py build/shots
+	QT_QPA_PLATFORM=offscreen $(PY) tests/ui_driver.py build/shots
 	@ls build/shots
 
 lint:
@@ -41,5 +42,5 @@ clean:
 	find . -name __pycache__ -prune -exec rm -rf {} +
 
 dev-deps:
-	sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-notify-0.7 gir1.2-secret-1 \
-		python3-dateutil xvfb dbus-x11 imagemagick
+	sudo apt install python3-pyqt6 libqt6svg6 qt6-gtk-platformtheme python3-gi gir1.2-notify-0.7 gir1.2-secret-1 \
+		python3-dateutil

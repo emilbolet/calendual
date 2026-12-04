@@ -1,9 +1,6 @@
-"""Shared drawing helpers: theme colours, text, rounded boxes."""
+"""Shared drawing helpers: theme colours, text, rounded boxes, date formats."""
 
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gtk, Gdk, Pango, PangoCairo  # noqa: E402
+from ..qt import QtCore, QtGui, QtWidgets, Qt, flag
 
 FALLBACK_COLOR = "#3584e4"
 
@@ -24,106 +21,160 @@ def text_on(rgb):
     return (0.1, 0.1, 0.1) if lum > 0.62 else (1, 1, 1)
 
 
+def qcolor(rgb, alpha=1.0):
+    c = QtGui.QColor()
+    c.setRgbF(rgb[0], rgb[1], rgb[2], max(0.0, min(1.0, alpha)))
+    return c
+
+
+def _rgb(c):
+    return (c.redF(), c.greenF(), c.blueF())
+
+
 class Theme:
-    """Colours taken from the current GTK theme, so light and dark Mint themes both work."""
+    """Colours taken from the widget's palette, so light and dark system themes both work."""
 
     def __init__(self, widget):
-        ctx = widget.get_style_context()
-        fg = ctx.get_color(Gtk.StateFlags.NORMAL)
-        self.fg = (fg.red, fg.green, fg.blue)
-        self.bg = self._lookup(ctx, ("theme_base_color", "base_color"), (1, 1, 1))
-        self.accent = self._lookup(ctx, ("theme_selected_bg_color", "selected_bg_color"), (0.21, 0.52, 0.89))
+        pal = widget.palette()
+        R = QtGui.QPalette.ColorRole
+        self.fg = _rgb(pal.color(R.Text))
+        self.bg = _rgb(pal.color(R.Base))
+        self.accent = _rgb(pal.color(R.Highlight))
         lum = 0.2126 * self.bg[0] + 0.7152 * self.bg[1] + 0.0722 * self.bg[2]
         self.dark = lum < 0.5
         self.weekend = tuple(min(1, max(0, c + (0.04 if self.dark else -0.03))) for c in self.bg)
         self.now = (0.88, 0.2, 0.2)
-        self.font = ctx.get_font(Gtk.StateFlags.NORMAL)
+        self.font = QtGui.QFont(widget.font())
 
-    @staticmethod
-    def _lookup(ctx, names, default):
-        for n in names:
-            ok, c = ctx.lookup_color(n)
-            if ok:
-                return (c.red, c.green, c.blue)
-        return default
-
-    def line(self, cr, alpha=0.12):
-        cr.set_source_rgba(*self.fg, alpha)
+    def line(self, p, alpha=0.12):
+        p.setBrush(qcolor(self.fg, alpha))
 
 
-def rounded(cr, x, y, w, h, r=4):
+def painter(widget):
+    p = QtGui.QPainter(widget)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    return p
+
+
+def fill_rect(p, x, y, w, h, color):
+    p.fillRect(QtCore.QRectF(x, y, w, h), color)
+
+
+def rounded(p, x, y, w, h, r=4, color=None, outline=None, width=1.5):
+    """Fill (color) and/or stroke (outline) a rounded rectangle."""
     r = max(0, min(r, w / 2, h / 2))
-    cr.new_sub_path()
-    cr.arc(x + w - r, y + r, r, -1.5708, 0)
-    cr.arc(x + w - r, y + h - r, r, 0, 1.5708)
-    cr.arc(x + r, y + h - r, r, 1.5708, 3.1416)
-    cr.arc(x + r, y + r, r, 3.1416, 4.7124)
-    cr.close_path()
+    p.save()
+    p.setPen(QtGui.QPen(outline, width) if outline is not None else Qt.PenStyle.NoPen)
+    p.setBrush(color if color is not None else Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QtCore.QRectF(x, y, w, h), r, r)
+    p.restore()
 
 
-def draw_text(cr, theme, text, x, y, w=None, h=None, size=None, bold=False, color=None,
-              align=Pango.Alignment.LEFT, wrap=False, alpha=1.0, markup=False):
-    layout = PangoCairo.create_layout(cr)
-    fd = theme.font.copy()
+def circle(p, cx, cy, r, color):
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+    p.restore()
+
+
+def _font(theme, size=None, bold=False):
+    f = QtGui.QFont(theme.font)
     if size:
-        fd.set_size(int(size * Pango.SCALE))
-    if bold:
-        fd.set_weight(Pango.Weight.BOLD)
-    layout.set_font_description(fd)
-    if markup:
-        layout.set_markup(text, -1)
-    else:
-        layout.set_text(text, -1)
-    if w is not None:
-        layout.set_width(int(max(1, w) * Pango.SCALE))
-        layout.set_alignment(align)
-        if wrap:
-            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-            if h is not None:
-                layout.set_height(int(max(1, h) * Pango.SCALE))
-        layout.set_ellipsize(Pango.EllipsizeMode.END)
-    col = color or theme.fg
-    cr.set_source_rgba(col[0], col[1], col[2], alpha)
-    cr.move_to(x, y)
-    PangoCairo.show_layout(cr, layout)
-    return layout.get_pixel_size()
+        f.setPointSizeF(size)
+    f.setBold(bold)
+    return f
 
 
-def rect(x, y, w, h):
-    r = Gdk.Rectangle()
-    r.x, r.y, r.width, r.height = int(x), int(y), max(1, int(w)), max(1, int(h))
-    return r
+LEFT, CENTER, RIGHT = Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignHCenter, Qt.AlignmentFlag.AlignRight
 
 
-def color_swatch(color, size=12):
-    da = Gtk.DrawingArea()
-    da.set_size_request(size, size)
-    da.set_valign(Gtk.Align.CENTER)
+def draw_text(p, theme, text, x, y, w=None, h=None, size=None, bold=False, color=None,
+              align=LEFT, wrap=False, alpha=1.0):
+    """Text with its top-left at (x, y). One line, elided to w, unless wrap: then it wraps inside w x h
+    (clipped). Returns (width, height) of what was drawn."""
+    f = _font(theme, size, bold)
+    fm = QtGui.QFontMetricsF(f)
+    p.save()
+    p.setFont(f)
+    p.setPen(qcolor(color or theme.fg, alpha))
+    if w is None:
+        p.drawText(QtCore.QPointF(x, y + fm.ascent()), text)
+        p.restore()
+        return fm.horizontalAdvance(text), fm.height()
+    w = max(1, w)
+    if wrap:
+        h = h if h is not None else 10000
+        box = QtCore.QRectF(x, y, w, max(1, h))
+        p.setClipRect(box)
+        r = p.drawText(box, flag(align, Qt.AlignmentFlag.AlignTop, Qt.TextFlag.TextWordWrap), text)
+        p.restore()
+        return r.width(), min(r.height(), h)
+    line = text.replace("\n", " ")
+    shown = fm.elidedText(line, Qt.TextElideMode.ElideRight, w)
+    p.drawText(QtCore.QRectF(x, y, w, fm.height() + 2), flag(align, Qt.AlignmentFlag.AlignTop), shown)
+    p.restore()
+    return min(w, fm.horizontalAdvance(shown)), fm.height()
 
-    def draw(w, cr):
-        cr.set_source_rgb(*hex_rgb(color))
-        rounded(cr, 0, 0, size, size, 3)
-        cr.fill()
-    da.connect("draw", draw)
-    return da
+
+def text_width(theme, text, size=None, bold=False):
+    return QtGui.QFontMetricsF(_font(theme, size, bold)).horizontalAdvance(text)
+
+
+class ColorSwatch(QtWidgets.QWidget):
+    def __init__(self, color=None, size=12, parent=None):
+        super().__init__(parent)
+        self._color, self._size = color, size
+        self.setFixedSize(size, size)
+
+    def set_color(self, color):
+        self._color = color
+        self.update()
+
+    def paintEvent(self, ev):
+        p = painter(self)
+        rounded(p, 0, 0, self._size, self._size, 3, qcolor(hex_rgb(self._color)))
+        p.end()
 
 
 def fmt_time(dt):
     return dt.strftime("%H:%M")
 
 
-CSS = b"""
-.cal-sidebar { padding: 6px; }
-.cal-heading { font-weight: bold; opacity: 0.75; margin-top: 8px; }
-.cal-status { padding: 2px 8px; opacity: 0.8; }
-.cal-pop-title { font-size: 1.25em; font-weight: bold; }
-.cal-dim { opacity: 0.7; }
-.cal-error { color: #c01c28; }
-"""
+def fmt_date(d, pattern):
+    """strftime with %-d (day without leading zero), which Windows' strftime does not know."""
+    return d.strftime(pattern.replace("%-d", str(d.day)))
 
 
-def install_css():
-    prov = Gtk.CssProvider()
-    prov.load_from_data(CSS)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
-                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+def dim(widget, amount=0.7):
+    """Draw a widget's text weaker, like GTK's opacity style: an opacity effect, so it follows palette
+    (light/dark) changes instead of freezing the colour it had when it was created."""
+    eff = QtWidgets.QGraphicsOpacityEffect(widget)
+    eff.setOpacity(amount)
+    widget.setGraphicsEffect(eff)
+    return widget
+
+
+def error_style(widget):
+    widget.setStyleSheet("color: #c01c28;")
+    return widget
+
+
+def themed_icon(names, fallback=None):
+    """First icon theme name that exists (Linux), else a QStyle standard icon (Windows / macOS)."""
+    for n in names:
+        if QtGui.QIcon.hasThemeIcon(n):
+            return QtGui.QIcon.fromTheme(n)
+    if fallback is not None:
+        return QtWidgets.QApplication.style().standardIcon(fallback)
+    return QtGui.QIcon()
+
+
+def open_url(url):
+    QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+
+
+def copy_text(text):
+    QtWidgets.QApplication.clipboard().setText(text)

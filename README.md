@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/emilbolet/calendual/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/emilbolet/calendual/actions/workflows/ci.yml)
 
-A native GTK calendar for Linux Mint that syncs both ways with your Infomaniak kSuite calendar
+A native calendar for Linux Mint that syncs both ways with your Infomaniak kSuite calendar
 and creates kMeet video meetings. Everything is kept in a local database, so it works offline;
 changes are sent to Infomaniak when you're back online.
 

@@ -2,72 +2,88 @@
 
 import threading
 
-from gi.repository import Gtk, Gio, GLib
-
 from .. import secrets
 from ..api import InfomaniakAPI, ApiError, AuthError, NetworkError
-from ..system.autostart import set_autostart
 from ..config import MANAGER_URL, TOKEN_HELP, TOKEN_SCOPES
-from .editor import REMINDERS
+from ..qt import QtCore, QtWidgets, Qt, Signal
+from ..system.autostart import set_autostart
+from .editor import REMINDERS, Combo
+from .common import open_url, error_style
 
 
-class AccountDialog(Gtk.Dialog):
+class AccountDialog(QtWidgets.QDialog):
+    _checked = Signal(str, bool, str)   # token, ok, message: from the check thread to the UI thread
+
     def __init__(self, parent, on_connected):
-        super().__init__(title="Connect Infomaniak", transient_for=parent, modal=True, use_header_bar=True)
+        super().__init__(parent)
+        self.setWindowTitle("Connect Infomaniak")
+        self.setModal(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.on_connected = on_connected
-        self.set_default_size(560, -1)
-        self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        self.connect_btn = self.add_button("Connect", Gtk.ResponseType.OK)
-        self.connect_btn.get_style_context().add_class("suggested-action")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_border_width(20)
-        intro = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
-        intro.set_markup(
+        self.resize(560, 10)
+        box = QtWidgets.QVBoxLayout(self)
+        box.setContentsMargins(20, 20, 20, 16)
+        box.setSpacing(12)
+        intro = QtWidgets.QLabel(
             "Calendula talks to your kSuite calendar through the Infomaniak API. "
-            "It needs a personal <b>API token</b>, which you create once:\n\n"
-            "1.  Open the Infomaniak Manager and go to the <b>API tokens</b> page "
-            "(in the Developer section).\n"
-            "2.  Click <b>Create a token</b> and tick these scopes:\n"
-            f"      <tt>{TOKEN_SCOPES}</tt>\n"
-            "3.  Confirm with your password, then copy the token and paste it below.\n\n"
+            "It needs a personal <b>API token</b>, which you create once:<br><br>"
+            "1.&nbsp;&nbsp;Open the Infomaniak Manager and go to the <b>API tokens</b> page "
+            "(in the Developer section).<br>"
+            "2.&nbsp;&nbsp;Click <b>Create a token</b> and tick these scopes:<br>"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<tt>{TOKEN_SCOPES}</tt><br>"
+            "3.&nbsp;&nbsp;Confirm with your password, then copy the token and paste it below.<br><br>"
             f"The token is kept in {secrets.where()}.")
-        box.pack_start(intro, False, False, 0)
-        links = Gtk.Box(spacing=8)
+        intro.setTextFormat(Qt.TextFormat.RichText)
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        links = QtWidgets.QHBoxLayout()
         for label, url in (("Open Infomaniak Manager", MANAGER_URL), ("Infomaniak's guide to tokens", TOKEN_HELP)):
-            b = Gtk.Button(label=label)
-            b.connect("clicked", lambda w, u=url: Gio.AppInfo.launch_default_for_uri(u, None))
-            links.pack_start(b, False, False, 0)
-        box.pack_start(links, False, False, 0)
-        self.entry = Gtk.Entry(placeholder_text="Paste your API token here", visibility=False,
-                               activates_default=True)
-        self.entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "view-reveal-symbolic")
-        self.entry.connect("icon-press", lambda e, *a: e.set_visibility(not e.get_visibility()))
-        if secrets.get_token():
-            self.entry.set_placeholder_text("A token is already saved – paste a new one to replace it")
-        box.pack_start(self.entry, False, False, 0)
-        self.status = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
-        self.spinner = Gtk.Spinner()
-        srow = Gtk.Box(spacing=8)
-        srow.pack_start(self.spinner, False, False, 0)
-        srow.pack_start(self.status, True, True, 0)
-        box.pack_start(srow, False, False, 0)
-        self.get_content_area().pack_start(box, True, True, 0)
-        self.set_default_response(Gtk.ResponseType.OK)
-        self.connect("response", self._response)
-        self.show_all()
+            b = QtWidgets.QPushButton(label)
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda checked=False, u=url: open_url(u))
+            links.addWidget(b)
+        links.addStretch(1)
+        box.addLayout(links)
+        self.entry = QtWidgets.QLineEdit()
+        self.entry.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+        self.entry.setPlaceholderText("A token is already saved – paste a new one to replace it"
+                                      if secrets.get_token() else "Paste your API token here")
+        reveal = self.entry.addAction(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_FileDialogContentsView),
+                                      QtWidgets.QLineEdit.ActionPosition.TrailingPosition)
+        reveal.setToolTip("Show / hide the token")
+        reveal.triggered.connect(lambda: self.entry.setEchoMode(
+            QtWidgets.QLineEdit.EchoMode.Normal if self.entry.echoMode() == QtWidgets.QLineEdit.EchoMode.Password
+            else QtWidgets.QLineEdit.EchoMode.Password))
+        box.addWidget(self.entry)
+        srow = QtWidgets.QHBoxLayout()
+        self.spinner = QtWidgets.QProgressBar()
+        self.spinner.setRange(0, 0)          # busy indicator
+        self.spinner.setFixedWidth(60)
+        self.spinner.setTextVisible(False)
+        self.spinner.hide()
+        self.status = QtWidgets.QLabel("")
+        self.status.setWordWrap(True)
+        srow.addWidget(self.spinner)
+        srow.addWidget(self.status, 1)
+        box.addLayout(srow)
+        bb = QtWidgets.QDialogButtonBox()
+        self.connect_btn = bb.addButton("Connect", QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)
+        self.connect_btn.setDefault(True)
+        bb.addButton("Cancel", QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self._connect)
+        bb.rejected.connect(self.reject)
+        box.addWidget(bb)
+        self._checked.connect(self._done)
+        self.show()
 
-    def _response(self, dlg, resp):
-        if resp != Gtk.ResponseType.OK:
-            self.destroy()
-            return
-        self.stop_emission_by_name("response")
-        token = self.entry.get_text().strip()
+    def _connect(self):
+        token = self.entry.text().strip()
         if not token:
-            self.status.set_text("Please paste a token first.")
+            self.status.setText("Please paste a token first.")
             return
-        self.connect_btn.set_sensitive(False)
-        self.spinner.start()
-        self.status.set_text("Checking the token with Infomaniak…")
+        self.connect_btn.setEnabled(False)
+        self.spinner.show()
+        self.status.setText("Checking the token with Infomaniak…")
         threading.Thread(target=self._check, args=(token,), daemon=True).start()
 
     def _check(self, token):
@@ -82,103 +98,115 @@ class AccountDialog(Gtk.Dialog):
             msg, ok = f"Could not reach Infomaniak – are you online? ({e})", False
         except ApiError as e:
             msg, ok = f"Unexpected answer: {e}", False
-        GLib.idle_add(self._done, token, ok, msg)
+        self._checked.emit(token, ok, msg)
 
     def _done(self, token, ok, msg):
-        self.spinner.stop()
-        self.connect_btn.set_sensitive(True)
-        self.status.set_text(msg)
+        self.spinner.hide()
+        self.connect_btn.setEnabled(True)
+        self.status.setText(msg)
         if ok:
             where = secrets.set_token(token)
             if where == "file":
-                self.status.set_text(msg + "\n(No keyring found – the token was saved in a private file.)")
+                self.status.setText(msg + "\n(No keyring found – the token was saved in a private file.)")
             self.on_connected()
-            GLib.timeout_add(1200, lambda: (self.destroy(), False)[1])
-        return False
+            QtCore.QTimer.singleShot(1200, self.accept)
 
 
-class PreferencesDialog(Gtk.Dialog):
+class PreferencesDialog(QtWidgets.QDialog):
     def __init__(self, win):
-        super().__init__(title="Preferences", transient_for=win, modal=True, use_header_bar=True)
+        super().__init__(win)
+        self.setWindowTitle("Preferences")
+        self.setModal(True)
         self.win = win
         s = win.settings
-        self.set_default_size(480, -1)
-        g = Gtk.Grid(column_spacing=14, row_spacing=12)
-        g.set_border_width(20)
-        r = 0
+        self.resize(480, 10)
+        form = QtWidgets.QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(12)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        def label(t):
-            lab = Gtk.Label(label=t, xalign=1)
-            return lab
-
-        rem = Gtk.ComboBoxText()
+        rem = Combo()
         for val, text in REMINDERS[1:]:
             rem.append(str(val), text)
         rem.set_active_id(str(s.get("default_reminder")))
-        rem.connect("changed", lambda c: (s.set("default_reminder", int(c.get_active_id())), win.reminders_changed()))
-        g.attach(label("Default reminder"), 0, r, 1, 1)
-        g.attach(rem, 1, r, 1, 1)
-        r += 1
+        rem.currentIndexChanged.connect(
+            lambda *a: (s.set("default_reminder", int(rem.active_id())), win.reminders_changed()))
+        form.addRow("Default reminder", rem)
 
-        ws = Gtk.ComboBoxText()
+        ws = Combo()
         ws.append("0", "Monday")
         ws.append("6", "Sunday")
         ws.set_active_id(str(s.get("week_start")))
-        ws.connect("changed", lambda c: (s.set("week_start", int(c.get_active_id())), win.refresh_view()))
-        g.attach(label("Week starts on"), 0, r, 1, 1)
-        g.attach(ws, 1, r, 1, 1)
-        r += 1
+        ws.currentIndexChanged.connect(lambda *a: (s.set("week_start", int(ws.active_id())), win.week_start_changed()))
+        form.addRow("Week starts on", ws)
 
-        dh = Gtk.SpinButton.new_with_range(0, 12, 1)
-        dh.set_value(s.get("day_start_hour"))
-        dh.connect("value-changed", lambda b: s.set("day_start_hour", b.get_value_as_int()))
-        g.attach(label("Scroll day view to (hour)"), 0, r, 1, 1)
-        g.attach(dh, 1, r, 1, 1)
-        r += 1
+        dh = QtWidgets.QSpinBox()
+        dh.setRange(0, 12)
+        dh.setValue(s.get("day_start_hour"))
+        dh.valueChanged.connect(lambda v: s.set("day_start_hour", v))
+        form.addRow("Scroll day view to (hour)", dh)
 
-        si = Gtk.SpinButton.new_with_range(1, 60, 1)
-        si.set_value(s.get("sync_interval"))
-        si.connect("value-changed", lambda b: s.set("sync_interval", b.get_value_as_int()))
-        g.attach(label("Sync every (minutes)"), 0, r, 1, 1)
-        g.attach(si, 1, r, 1, 1)
-        r += 1
+        si = QtWidgets.QSpinBox()
+        si.setRange(1, 60)
+        si.setValue(s.get("sync_interval"))
+        si.valueChanged.connect(lambda v: s.set("sync_interval", v))
+        form.addRow("Sync every (minutes)", si)
 
-        bg = Gtk.Switch(active=s.get("run_in_background"), halign=Gtk.Align.START)
-        bg.connect("notify::active", lambda w, p: win.set_background(w.get_active()))
-        g.attach(label("Keep running when closed\n(for reminders)"), 0, r, 1, 1)
-        g.attach(bg, 1, r, 1, 1)
-        r += 1
+        bg = QtWidgets.QCheckBox("Keep running when closed (for reminders)")
+        bg.setChecked(bool(s.get("run_in_background")))
+        bg.toggled.connect(win.set_background)
+        form.addRow("", bg)
 
-        al = Gtk.Switch(active=AUTOSTART.exists(), halign=Gtk.Align.START)
-        al.connect("notify::active", lambda w, p: (set_autostart(w.get_active()), s.set("start_at_login", w.get_active())))
-        g.attach(label("Start at login"), 0, r, 1, 1)
-        g.attach(al, 1, r, 1, 1)
-        r += 1
+        al = QtWidgets.QCheckBox("Start at login")
+        al.setChecked(bool(s.get("start_at_login")))
+        al.toggled.connect(self._autostart)
+        form.addRow("", al)
+        self.autostart_error = error_style(QtWidgets.QLabel(""))
+        self.autostart_error.hide()
+        form.addRow("", self.autostart_error)
 
-        g.attach(Gtk.Separator(), 0, r, 2, 1)
-        r += 1
-        acc = Gtk.Button(label="Change Infomaniak token…")
-        acc.connect("clicked", lambda *a: win.show_account())
-        reset = Gtk.Button(label="Re-download everything")
-        reset.set_tooltip_text("Clears the local copy and fetches all calendars again. "
-                               "Changes that have not been synced yet are lost.")
-        reset.connect("clicked", self._reset)
-        bb = Gtk.Box(spacing=8)
-        bb.pack_start(acc, False, False, 0)
-        bb.pack_start(reset, False, False, 0)
-        g.attach(bb, 0, r, 2, 1)
-        self.get_content_area().pack_start(g, True, True, 0)
-        self.show_all()
+        acc = QtWidgets.QPushButton("Change Infomaniak token…")
+        acc.setAutoDefault(False)
+        acc.clicked.connect(win.show_account)
+        reset = QtWidgets.QPushButton("Re-download everything")
+        reset.setAutoDefault(False)
+        reset.setToolTip("Clears the local copy and fetches all calendars again. "
+                         "Changes that have not been synced yet are lost.")
+        reset.clicked.connect(self._reset)
+        bb = QtWidgets.QHBoxLayout()
+        bb.addWidget(acc)
+        bb.addWidget(reset)
+        bb.addStretch(1)
+        close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.reject)
+
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(20, 20, 20, 16)
+        outer.addLayout(form)
+        line = QtWidgets.QFrame()
+        line.setFrameShape(QtWidgets.QFrame.Shape.HLine)
+        line.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
+        outer.addWidget(line)
+        outer.addLayout(bb)
+        outer.addWidget(close)
+
+    def _autostart(self, on):
+        try:
+            set_autostart(on)
+            self.win.settings.set("start_at_login", on)
+            self.autostart_error.hide()
+        except OSError as e:
+            self.autostart_error.setText(f"Could not change the login item: {e}")
+            self.autostart_error.show()
 
     def _reset(self, *a):
         pending = self.win.store.pending_count()
         msg = "Delete the local copy and download your calendars again?"
         if pending:
             msg += f"\n\n{pending} change(s) not synced yet will be lost."
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
-                              buttons=Gtk.ButtonsType.OK_CANCEL, text=msg)
-        if d.run() == Gtk.ResponseType.OK:
+        MB = QtWidgets.QMessageBox
+        if MB.warning(self, "Re-download everything", msg, MB.StandardButton.Ok | MB.StandardButton.Cancel) \
+                == MB.StandardButton.Ok:
             self.win.store.clear_all()
             self.win.data_changed()
             self.win.engine.request()
-        d.destroy()

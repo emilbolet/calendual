@@ -28,7 +28,7 @@ Comment=Calendar for Infomaniak kSuite with offline sync and kMeet meetings
 Exec=calendula
 Icon=calendula
 Terminal=false
-Categories=Office;Calendar;GTK;
+Categories=Office;Calendar;Qt;
 Keywords=calendar;agenda;infomaniak;ksuite;kmeet;meeting;
 StartupNotify=true
 StartupWMClass=calendula
@@ -48,11 +48,11 @@ Section: gnome
 Priority: optional
 Architecture: all
 Installed-Size: $SIZE
-Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-notify-0.7, gir1.2-secret-1, python3-dateutil, tzdata
-Recommends: gnome-keyring
+Depends: python3 (>= 3.10), python3-pyqt6, libqt6svg6, python3-gi, gir1.2-notify-0.7, gir1.2-secret-1, python3-dateutil, tzdata
+Recommends: gnome-keyring, qt6-gtk-platformtheme
 Maintainer: Calendula <calendula@localhost>
 Description: Calendar for Infomaniak kSuite with offline two-way sync
- A native GTK calendar that keeps a local copy of your Infomaniak kSuite
+ A native calendar that keeps a local copy of your Infomaniak kSuite
  calendars, works offline, syncs changes both ways, sends desktop reminders,
  manages participants and creates kMeet video meetings.
 EOF

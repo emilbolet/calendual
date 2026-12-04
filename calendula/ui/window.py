@@ -1,164 +1,224 @@
-"""Main window: header bar, sidebar with calendars, and the day/week/month views."""
+"""Main window: toolbar, sidebar with calendars, and the day/week/month views."""
 
 from datetime import date, datetime, timedelta
 
-from gi.repository import Gtk, Gdk, Gio, GLib
-
 from .. import APP_NAME, secrets
 from ..model import Event, occurrences, local_aware, split_rule, join_rule, guest_attendees
+from ..qt import QtCore, QtGui, QtWidgets, Qt
 from ..sync import PAST_DAYS, FUTURE_DAYS
-from .common import color_swatch
+from .common import ColorSwatch, dim, themed_icon
 from .dialogs import AccountDialog, PreferencesDialog
 from .editor import EventEditor, RESPONSE_DELETE
 from .popover import EventPopover
 from .views import TimeGridView, MonthView
 
+CANCEL, OK, DELETE_ALL, DELETE_LATER, NO, YES = range(6)
+_ROLE = {CANCEL: "RejectRole", NO: "RejectRole", DELETE_ALL: "DestructiveRole", DELETE_LATER: "DestructiveRole"}
 
-class MainWindow(Gtk.ApplicationWindow):
+
+def _qdate(d):
+    return QtCore.QDate(d.year, d.month, d.day)
+
+
+class InfoBar(QtWidgets.QFrame):
+    """A coloured message strip above the calendar, with one optional action button."""
+    COLORS = {"info": "53, 132, 228", "warning": "229, 165, 10", "error": "192, 28, 40"}
+
+    def __init__(self, on_action):
+        super().__init__()
+        self.setObjectName("infobar")
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 6, 6)
+        self.label = QtWidgets.QLabel()
+        self.label.setWordWrap(True)
+        lay.addWidget(self.label, 1)
+        self.action = QtWidgets.QPushButton()
+        self.action.clicked.connect(lambda: (self.hide(), on_action()))
+        lay.addWidget(self.action)
+        close = QtWidgets.QToolButton()
+        close.setAutoRaise(True)
+        close.setText("✕")
+        close.setToolTip("Close")
+        close.clicked.connect(self.hide)
+        lay.addWidget(close)
+        self.hide()
+
+    def show_message(self, text, kind, action):
+        self.label.setText(text)
+        self.setStyleSheet(f"#infobar {{ background: rgba({self.COLORS[kind]}, 0.22); "
+                           f"border-bottom: 1px solid rgba({self.COLORS[kind]}, 0.5); }}")
+        self.action.setVisible(bool(action))
+        if action:
+            self.action.setText(action)
+        self.show()
+
+
+class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, app):
-        super().__init__(application=app, title=APP_NAME)
+        super().__init__()
         self.app = app
         self.settings, self.store, self.engine = app.settings, app.store, app.engine
+        self.setWindowTitle(APP_NAME)
         w, h = self.settings.get("window_size") or (1200, 800)
-        self.set_default_size(w, h)
-        self.set_icon_name("calendula")
+        self.resize(w, h)
         self._occ_cache = {}
         self._popover = None
         self._status = {}
+        self._info_kind = None
 
-        # -- header bar ---------------------------------------------------------------
-        hb = Gtk.HeaderBar(show_close_button=True)
-        self.hb = hb
-        self.set_titlebar(hb)
-        nav = Gtk.Box()
-        nav.get_style_context().add_class("linked")
-        for icon, tip, cb in (("go-previous-symbolic", "Previous (←)", lambda *a: self.step(-1)),):
-            b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-            b.set_tooltip_text(tip)
-            b.connect("clicked", cb)
-            nav.pack_start(b, False, False, 0)
-        today = Gtk.Button(label="Today")
-        today.set_tooltip_text("Go to today (T)")
-        today.connect("clicked", lambda *a: self.goto_date(date.today()))
-        nav.pack_start(today, False, False, 0)
-        nxt = Gtk.Button.new_from_icon_name("go-next-symbolic", Gtk.IconSize.BUTTON)
-        nxt.set_tooltip_text("Next (→)")
-        nxt.connect("clicked", lambda *a: self.step(1))
-        nav.pack_start(nxt, False, False, 0)
-        hb.pack_start(nav)
+        # -- toolbar -------------------------------------------------------------------
+        tb = QtWidgets.QToolBar("Main")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.toggleViewAction().setEnabled(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        self.addToolBar(tb)
+        self.setUnifiedTitleAndToolBarOnMac(True)
 
-        switch = Gtk.Box()
-        switch.get_style_context().add_class("linked")
+        def tbutton(text, tip, cb, icons=(), fallback=None, checkable=False):
+            b = QtWidgets.QToolButton()
+            icon = themed_icon(list(icons), fallback) if icons or fallback else QtGui.QIcon()
+            if not icon.isNull():
+                b.setIcon(icon)
+            if text:
+                b.setText(text)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if text and not icon.isNull()
+                                 else (Qt.ToolButtonStyle.ToolButtonTextOnly if text else Qt.ToolButtonStyle.ToolButtonIconOnly))
+            b.setToolTip(tip)
+            b.setCheckable(checkable)
+            if cb:
+                b.clicked.connect(cb)
+            return b
+
+        SP = QtWidgets.QStyle.StandardPixmap
+        tb.addWidget(tbutton("", "Previous (←)", lambda: self.step(-1), ["go-previous-symbolic", "go-previous"],
+                             SP.SP_ArrowBack))
+        tb.addWidget(tbutton("Today", "Go to today (T)", lambda: self.goto_date(date.today())))
+        tb.addWidget(tbutton("", "Next (→)", lambda: self.step(1), ["go-next-symbolic", "go-next"],
+                             SP.SP_ArrowForward))
+        tb.addSeparator()
         self.view_buttons = {}
-        group = None
-        for key, label in (("day", "Day"), ("workweek", "Work week"), ("week", "Week"), ("month", "Month")):
-            rb = Gtk.RadioButton.new_with_label_from_widget(group, label)
-            rb.set_mode(False)
-            group = group or rb
-            rb.connect("toggled", self._view_toggled, key)
-            self.view_buttons[key] = rb
-            switch.pack_start(rb, False, False, 0)
-        hb.pack_start(switch)
+        self.view_group = QtWidgets.QButtonGroup(self)
+        self.view_group.setExclusive(True)
+        for key, label, keyhint in (("day", "Day", "D"), ("workweek", "Work week", "X"), ("week", "Week", "W"),
+                                    ("month", "Month", "M")):
+            b = tbutton(label, f"{label} view ({keyhint})", None, checkable=True)
+            b.toggled.connect(lambda on, k=key: on and self._view_toggled(k))
+            self.view_group.addButton(b)
+            self.view_buttons[key] = b
+            tb.addWidget(b)
 
-        menu_btn = Gtk.MenuButton()
-        menu_btn.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
-        menu = Gio.Menu()
-        menu.append("Sync now", "app.sync")
-        menu.append("Preferences", "app.preferences")
-        menu.append("Infomaniak account…", "app.account")
-        menu.append("Open kSuite calendar on the web", "app.web")
-        sec = Gio.Menu()
-        sec.append("Keyboard shortcuts", "app.shortcuts")
-        sec.append("About Calendula", "app.about")
-        sec.append("Quit", "app.quit")
-        menu.append_section(None, sec)
-        menu_btn.set_menu_model(menu)
-        hb.pack_end(menu_btn)
+        title_box = QtWidgets.QWidget()
+        tl = QtWidgets.QVBoxLayout(title_box)
+        tl.setContentsMargins(12, 0, 12, 0)
+        tl.setSpacing(0)
+        self.title_label = QtWidgets.QLabel()
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f = self.title_label.font()
+        f.setBold(True)
+        self.title_label.setFont(f)
+        self.subtitle_label = dim(QtWidgets.QLabel())
+        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sf = self.subtitle_label.font()
+        sf.setPointSizeF(sf.pointSizeF() * 0.85)
+        self.subtitle_label.setFont(sf)
+        tl.addWidget(self.title_label)
+        tl.addWidget(self.subtitle_label)
+        title_box.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Preferred)
+        tb.addWidget(title_box)
 
-        self.sync_btn = Gtk.Button()
-        self.sync_stack = Gtk.Stack()
-        self.sync_icon = Gtk.Image.new_from_icon_name("emblem-synchronizing-symbolic", Gtk.IconSize.BUTTON)
-        self.sync_spinner = Gtk.Spinner()
-        self.sync_stack.add_named(self.sync_icon, "icon")
-        self.sync_stack.add_named(self.sync_spinner, "spin")
-        self.sync_btn.add(self.sync_stack)
-        self.sync_btn.set_tooltip_text("Sync now (Ctrl+R)")
-        self.sync_btn.connect("clicked", lambda *a: self.engine.request())
-        hb.pack_end(self.sync_btn)
-
-        meet = Gtk.Button()
-        mb = Gtk.Box(spacing=6)
-        mb.pack_start(Gtk.Image.new_from_icon_name("camera-web-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
-        mb.pack_start(Gtk.Label(label="Meeting"), False, False, 0)
-        meet.add(mb)
-        meet.set_tooltip_text("New kMeet video meeting (Ctrl+M)")
-        meet.connect("clicked", lambda *a: self.new_meeting())
-        hb.pack_end(meet)
-        new = Gtk.Button()
-        nb = Gtk.Box(spacing=6)
-        nb.pack_start(Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
-        nb.pack_start(Gtk.Label(label="Event"), False, False, 0)
-        new.add(nb)
-        new.get_style_context().add_class("suggested-action")
-        new.set_tooltip_text("New event (Ctrl+N)")
-        new.connect("clicked", lambda *a: self.new_event())
-        hb.pack_end(new)
+        new = tbutton("Event", "New event (Ctrl+N)", self.new_event, ["list-add-symbolic", "list-add"])
+        tb.addWidget(new)
+        tb.addWidget(tbutton("Meeting", "New kMeet video meeting (Ctrl+M)", self.new_meeting,
+                             ["camera-web-symbolic", "camera-web"]))
+        self.sync_btn = tbutton("", "Sync now (Ctrl+R)", lambda: self.engine.request(),
+                                ["emblem-synchronizing-symbolic", "view-refresh"], SP.SP_BrowserReload)
+        tb.addWidget(self.sync_btn)
+        menu_btn = tbutton("", "Menu", None, ["open-menu-symbolic", "open-menu"])
+        if menu_btn.icon().isNull():
+            menu_btn.setText("☰")
+            menu_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        menu = QtWidgets.QMenu(self)
+        for name in ("sync", "preferences", "account", "web"):
+            menu.addAction(app.actions[name])
+        menu.addSeparator()
+        for name in ("shortcuts", "about", "quit"):
+            menu.addAction(app.actions[name])
+        menu_btn.setMenu(menu)
+        menu_btn.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb.addWidget(menu_btn)
+        for a in app.actions.values():        # shortcuts work while the window is active
+            self.addAction(a)
 
         # -- body ------------------------------------------------------------------
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.add(root)
-        self.infobar = Gtk.InfoBar(show_close_button=True)
-        self.info_label = Gtk.Label(xalign=0, wrap=True)
-        self.infobar.get_content_area().add(self.info_label)
-        self.info_action = self.infobar.add_button("Connect", 1)
-        self.infobar.connect("response", self._info_response)
-        self.infobar.set_no_show_all(True)
-        root.pack_start(self.infobar, False, False, 0)
+        central = QtWidgets.QWidget()
+        root = QtWidgets.QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.setCentralWidget(central)
+        self.infobar = InfoBar(self._info_response)
+        root.addWidget(self.infobar)
 
-        paned = Gtk.Paned()
-        root.pack_start(paned, True, True, 0)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        side.get_style_context().add_class("cal-sidebar")
-        side.set_size_request(self.settings.get("sidebar_width"), -1)
-        self.mini = Gtk.Calendar()
-        self.mini.set_display_options(Gtk.CalendarDisplayOptions.SHOW_HEADING |
-                                      Gtk.CalendarDisplayOptions.SHOW_DAY_NAMES |
-                                      Gtk.CalendarDisplayOptions.SHOW_WEEK_NUMBERS)
-        self._mini_handler = self.mini.connect("day-selected", self._mini_picked)
-        self.mini.connect("month-changed", lambda *a: self._mark_mini())
-        side.pack_start(self.mini, False, False, 0)
-        head = Gtk.Label(label="Calendars", xalign=0)
-        head.get_style_context().add_class("cal-heading")
-        side.pack_start(head, False, False, 0)
-        self.cal_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        side.pack_start(self.cal_list, False, False, 0)
-        side.pack_end(self._legend(), False, False, 0)
-        paned.pack1(side, False, False)
+        split = QtWidgets.QSplitter()
+        split.setChildrenCollapsible(False)
+        root.addWidget(split, 1)
+        side = QtWidgets.QWidget()
+        sl = QtWidgets.QVBoxLayout(side)
+        sl.setContentsMargins(8, 8, 8, 8)
+        sl.setSpacing(6)
+        self.mini = QtWidgets.QCalendarWidget()
+        self.mini.setVerticalHeaderFormat(QtWidgets.QCalendarWidget.VerticalHeaderFormat.ISOWeekNumbers)
+        self.mini.setGridVisible(False)
+        self.mini.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.mini.selectionChanged.connect(self._mini_picked)
+        self.mini.currentPageChanged.connect(lambda *a: self._mark_mini())
+        self._apply_week_start()
+        sl.addWidget(self.mini)
+        head = dim(QtWidgets.QLabel("Calendars"))
+        hf = head.font()
+        hf.setBold(True)
+        head.setFont(hf)
+        head.setContentsMargins(0, 8, 0, 0)
+        sl.addWidget(head)
+        self.cal_list = QtWidgets.QVBoxLayout()
+        self.cal_list.setSpacing(2)
+        sl.addLayout(self.cal_list)
+        sl.addStretch(1)
+        sl.addWidget(self._legend())
+        side.setMinimumWidth(self.settings.get("sidebar_width"))
+        side.setMaximumWidth(self.settings.get("sidebar_width") + 120)
+        split.addWidget(side)
 
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        self.stack = QtWidgets.QStackedWidget()
         self.views = {"day": TimeGridView(self, 1), "workweek": TimeGridView(self, 5, workweek=True),
                       "week": TimeGridView(self, 7), "month": MonthView(self)}
-        for k, v in self.views.items():
-            self.stack.add_named(v, k)
-        frame = Gtk.Frame(shadow_type=Gtk.ShadowType.NONE)
-        frame.add(self.stack)
-        paned.pack2(frame, True, False)
+        for v in self.views.values():
+            self.stack.addWidget(v)
+        split.addWidget(self.stack)
+        split.setStretchFactor(1, 1)
 
-        bar = Gtk.Box(spacing=8)
-        bar.get_style_context().add_class("cal-status")
-        self.status_label = Gtk.Label(xalign=0)
-        self.status_label.get_style_context().add_class("cal-dim")
-        bar.pack_start(self.status_label, True, True, 0)
-        root.pack_start(Gtk.Separator(), False, False, 0)
-        root.pack_start(bar, False, False, 0)
+        self.status_label = dim(QtWidgets.QLabel())
+        self.statusBar().addWidget(self.status_label, 1)
+        self.statusBar().setSizeGripEnabled(False)
 
-        hb.show_all()
-        self.connect("key-press-event", self._key)
-        self.connect("configure-event", self._remember_size)
-        root.show_all()
-        self.current = self.settings.get("view") or "week"
-        self.view_buttons.get(self.current, self.view_buttons["week"]).set_active(True)
-        self.stack.set_visible_child_name(self.current)
+        for keys, cb in ((("Left", "PgUp"), lambda: self.step(-1)), (("Right", "PgDown"), lambda: self.step(1)),
+                         (("T",), lambda: self.goto_date(date.today())),
+                         (("D",), lambda: self.view_buttons["day"].setChecked(True)),
+                         (("W",), lambda: self.view_buttons["week"].setChecked(True)),
+                         (("X",), lambda: self.view_buttons["workweek"].setChecked(True)),
+                         (("M",), lambda: self.view_buttons["month"].setChecked(True))):
+            for k in keys:
+                sc = QtGui.QShortcut(QtGui.QKeySequence(k), self)
+                sc.setContext(Qt.ShortcutContext.WindowShortcut)
+                sc.activated.connect(cb)
+
+        self._size_timer = QtCore.QTimer(self)
+        self._size_timer.setSingleShot(True)
+        self._size_timer.timeout.connect(self._save_size)
+        self.current = None
+        start_view = self.settings.get("view") or "week"
+        self.view_buttons.get(start_view, self.view_buttons["week"]).setChecked(True)
         self.rebuild_calendars()
         self.refresh_view()
 
@@ -172,32 +232,47 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.views[self.current]
 
     def _legend(self):
-        lab = Gtk.Label(xalign=0, wrap=True)
-        lab.set_markup("<small>Drag events to move them · drag the bottom edge to resize · "
-                       "double-click an empty slot to add an event</small>")
-        lab.get_style_context().add_class("cal-dim")
+        lab = dim(QtWidgets.QLabel("Drag events to move them · drag the bottom edge to resize · "
+                                   "double-click an empty slot to add an event"))
+        lab.setWordWrap(True)
+        f = lab.font()
+        f.setPointSizeF(f.pointSizeF() * 0.85)
+        lab.setFont(f)
         return lab
 
+    def _apply_week_start(self):
+        self.mini.setFirstDayOfWeek(Qt.DayOfWeek.Sunday if self.week_start == 6 else Qt.DayOfWeek.Monday)
+
+    def week_start_changed(self):
+        self._apply_week_start()
+        self.refresh_view()
+
     def rebuild_calendars(self):
-        for c in self.cal_list.get_children():
-            self.cal_list.remove(c)
+        while self.cal_list.count():
+            item = self.cal_list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         cals = self.store.calendars()
         for c in cals:
-            row = Gtk.Box(spacing=8)
-            cb = Gtk.CheckButton(active=bool(c["visible"]))
-            cb.connect("toggled", lambda b, cid=c["id"]: (self.store.set_visible(cid, b.get_active()), self.data_changed()))
-            row.pack_start(cb, False, False, 0)
-            row.pack_start(color_swatch(c["color"], 12), False, False, 0)
+            row = QtWidgets.QWidget()
+            rl = QtWidgets.QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(8)
+            cb = QtWidgets.QCheckBox()
+            cb.setChecked(bool(c["visible"]))
+            cb.toggled.connect(lambda on, cid=c["id"]: (self.store.set_visible(cid, on), self.data_changed()))
+            rl.addWidget(cb)
+            rl.addWidget(ColorSwatch(c["color"], 12))
             name = c["name"] + ("" if c["writable"] else "  (read-only)")
-            lab = Gtk.Label(label=name, xalign=0)
-            lab.set_ellipsize(3)
-            row.pack_start(lab, True, True, 0)
-            self.cal_list.pack_start(row, False, False, 0)
+            lab = QtWidgets.QLabel(name)
+            lab.setToolTip(name)
+            lab.setMinimumWidth(10)
+            lab.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+            lab.mousePressEvent = lambda ev, b=cb: b.toggle()
+            rl.addWidget(lab, 1)
+            self.cal_list.addWidget(row)
         if not cals:
-            lab = Gtk.Label(label="No calendars yet", xalign=0)
-            lab.get_style_context().add_class("cal-dim")
-            self.cal_list.pack_start(lab, False, False, 0)
-        self.cal_list.show_all()
+            self.cal_list.addWidget(dim(QtWidgets.QLabel("No calendars yet")))
 
     # -- controller API used by the views ------------------------------------------------------
     def occurrences(self, a, b):
@@ -226,14 +301,15 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def show_event(self, occ, widget, rect):
         if self._popover:
-            self._popover.destroy()
+            self._popover.close()
+            self._popover.deleteLater()
         self._popover = EventPopover(self, occ, widget, rect)
         self._popover.popup()
 
     def goto_day(self, d):
         for v in self.views.values():
             v.anchor = d
-        self.view_buttons["day"].set_active(True)
+        self.view_buttons["day"].setChecked(True)
         self.refresh_view()
 
     def goto_date(self, d):
@@ -246,7 +322,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def step(self, direction):
         self.view.step(direction)
         a = self.view.anchor
-        for k, v in self.views.items():
+        for v in self.views.values():
             if v is not self.view:
                 v.anchor = a
         self.refresh_view()
@@ -266,12 +342,10 @@ class MainWindow(Gtk.ApplicationWindow):
         return cals[0]["id"]
 
     def _next_slot(self, minutes=60):
-        base = datetime.combine(self.view.anchor, datetime.now().time()) \
-            if self.view.anchor != date.today() else datetime.now()
         if self.view.anchor != date.today():
             base = datetime.combine(self.view.anchor, datetime.min.time()) + timedelta(hours=9)
         else:
-            base = (base + timedelta(minutes=30)).replace(second=0, microsecond=0)
+            base = (datetime.now() + timedelta(minutes=30)).replace(second=0, microsecond=0)
             base = base.replace(minute=0 if base.minute < 30 else 30)
         return base, base + timedelta(minutes=minutes)
 
@@ -304,48 +378,48 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _run_editor(self, ev, occ, is_new, with_kmeet=False):
         dlg = EventEditor(self, self, ev, occ, is_new, with_kmeet)
-        while True:
-            resp = dlg.run()
-            if resp == Gtk.ResponseType.OK:
-                if not dlg.validate():
-                    continue
-                new, notify, kmeet, only_local = dlg.result()
-                if only_local:
-                    self.store.set_local_reminder(new.local_id, new.reminder)
-                else:
-                    self.store.save_local(new, notify=notify, kmeet=kmeet)
-                    self.settings.set("default_calendar", new.calendar_id)
-                    self.engine.request(1.0)
-                self.data_changed()
-            elif resp == RESPONSE_DELETE:
-                dlg.destroy()
-                self.delete_occurrence(occ) if occ else self._delete_event(ev)
-                return
-            break
-        dlg.destroy()
+        self.editor = dlg                 # for the UI driver
+        resp = dlg.exec()
+        self.editor = None
+        if resp == QtWidgets.QDialog.DialogCode.Accepted.value or resp == QtWidgets.QDialog.DialogCode.Accepted:
+            new, notify, kmeet, only_local = dlg.result_event()
+            if only_local:
+                self.store.set_local_reminder(new.local_id, new.reminder)
+            else:
+                self.store.save_local(new, notify=notify, kmeet=kmeet)
+                self.settings.set("default_calendar", new.calendar_id)
+                self.engine.request(1.0)
+            self.data_changed()
+        elif resp == RESPONSE_DELETE:
+            self.delete_occurrence(occ) if occ else self._delete_event(ev)
+        dlg.deleteLater()
 
     def _ask(self, title, text, buttons, check_label=None):
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                              text=title, secondary_text=text)
-        for label, resp in buttons:
-            b = d.add_button(label, resp)
-            if resp == 2:
-                b.get_style_context().add_class("destructive-action")
+        """buttons: [(label, code)]. Returns (code, checkbox state)."""
+        MB = QtWidgets.QMessageBox
+        box = MB(MB.Icon.Question, title, title, parent=self)
+        box.setWindowTitle(APP_NAME)
+        if text:
+            box.setInformativeText(text)
+        by_button = {}
+        for label, code in buttons:
+            role = getattr(MB.ButtonRole, _ROLE.get(code, "AcceptRole"))
+            b = box.addButton(label, role)
+            by_button[id(b)] = code
+            if code == CANCEL or code == NO:
+                box.setEscapeButton(b)
         check = None
         if check_label:
-            check = Gtk.CheckButton(label=check_label, active=True)
-            d.get_message_area().pack_start(check, False, False, 0)
-            check.show()
-        resp = d.run()
-        checked = check.get_active() if check else False
-        d.destroy()
-        return resp, checked
+            check = QtWidgets.QCheckBox(check_label)
+            check.setChecked(True)
+            box.setCheckBox(check)
+        box.exec()
+        clicked = box.clickedButton()
+        code = by_button.get(id(clicked), CANCEL) if clicked else CANCEL
+        return code, (check.isChecked() if check else False)
 
     def _message(self, title, text):
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
-                              buttons=Gtk.ButtonsType.OK, text=title, secondary_text=text)
-        d.run()
-        d.destroy()
+        QtWidgets.QMessageBox.information(self, title, f"{title}\n\n{text}" if text else title)
 
     def _guests_label(self, ev):
         profile = self.store.meta("profile", {}) or {}
@@ -360,14 +434,14 @@ class MainWindow(Gtk.ApplicationWindow):
             return self._delete_event(ev)
         first = occurrences(ev, occ.start - timedelta(days=3650), occ.start + timedelta(seconds=1))
         is_first = bool(first) and first[0].start == occ.start
-        buttons = [("Cancel", Gtk.ResponseType.CANCEL), ("Delete all occurrences", 2)]
+        buttons = [("Cancel", CANCEL), ("Delete all occurrences", DELETE_ALL)]
         if not is_first:
-            buttons.insert(1, ("This and all later ones", 3))
+            buttons.insert(1, ("This and all later ones", DELETE_LATER))
         resp, notify = self._ask(f"Delete “{ev.title}”?",
                                  "This is a repeating event.", buttons, self._guests_label(ev))
-        if resp == 2:
+        if resp == DELETE_ALL:
             self.store.delete_local(ev.local_id, notify=notify)
-        elif resp == 3:
+        elif resp == DELETE_LATER:
             base, count, until = split_rule(ev.rrule)
             ev.rrule = join_rule(base, None, occ.start.date() - timedelta(days=1))
             self.store.save_local(ev, notify=notify)
@@ -377,9 +451,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.data_changed()
 
     def _delete_event(self, ev):
-        resp, notify = self._ask(f"Delete “{ev.title}”?", "", [("Cancel", Gtk.ResponseType.CANCEL), ("Delete", 2)],
+        resp, notify = self._ask(f"Delete “{ev.title}”?", "", [("Cancel", CANCEL), ("Delete", DELETE_ALL)],
                                  self._guests_label(ev))
-        if resp == 2:
+        if resp == DELETE_ALL:
             self.store.delete_local(ev.local_id, notify=notify)
             self.engine.request(1.0)
             self.data_changed()
@@ -391,8 +465,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if ev.is_recurring:
             resp, _ = self._ask(f"Move “{ev.title}”?",
                                 "This is a repeating event. Moving it moves all its occurrences.",
-                                [("Cancel", Gtk.ResponseType.CANCEL), ("Move all", Gtk.ResponseType.OK)])
-            if resp != Gtk.ResponseType.OK:
+                                [("Cancel", CANCEL), ("Move all", OK)])
+            if resp != OK:
                 self.refresh_view()
                 return
         delta = new_start - occ.start
@@ -405,11 +479,9 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             ev.start, ev.end = local_aware(new_start), local_aware(new_end)
         notify = False
-        label = self._guests_label(ev)
-        if label:
-            resp, notify = self._ask("Send an update to the participants?", "",
-                                     [("Don't send", Gtk.ResponseType.NO), ("Send", Gtk.ResponseType.YES)])
-            notify = resp == Gtk.ResponseType.YES
+        if self._guests_label(ev):
+            resp, _ = self._ask("Send an update to the participants?", "", [("Don't send", NO), ("Send", YES)])
+            notify = resp == YES
         self.store.save_local(ev, notify=notify)
         self.engine.request(1.0)
         self.data_changed()
@@ -428,83 +500,69 @@ class MainWindow(Gtk.ApplicationWindow):
         self.app.check_reminders()
 
     def refresh_view(self):
+        if self.current is None:
+            return
         v = self.view
         v.refresh()
-        self.hb.set_title(v.title())
-        self.hb.set_subtitle(self._status_text())
+        self.title_label.setText(v.title())
+        self.setWindowTitle(f"{v.title()} – {APP_NAME}")
+        self.subtitle_label.setText(self._status_text())
         a, b = v.range()
         today = datetime.now()
         if a < today - timedelta(days=PAST_DAYS) or b > today + timedelta(days=FUTURE_DAYS):
             self.engine.request_range(a.date(), b.date())
-        self.mini.handler_block(self._mini_handler)
         anchor = v.anchor
-        self.mini.select_month(anchor.month - 1, anchor.year)
-        self.mini.select_day(anchor.day)
-        self.mini.handler_unblock(self._mini_handler)
+        self.mini.blockSignals(True)
+        self.mini.setSelectedDate(_qdate(anchor))
+        self.mini.setCurrentPage(anchor.year, anchor.month)
+        self.mini.blockSignals(False)
         self._mark_mini()
 
     def _mark_mini(self):
-        self.mini.clear_marks()
-        y, m, _ = self.mini.get_date()
-        first = datetime(y, m + 1, 1)
-        nxt = datetime(y + (m + 1) // 12, (m + 1) % 12 + 1, 1)
+        """Days with events in bold, like Gtk.Calendar marks."""
+        self.mini.setDateTextFormat(QtCore.QDate(), QtGui.QTextCharFormat())   # clear all
+        y, m = self.mini.yearShown(), self.mini.monthShown()
+        first = datetime(y, m, 1)
+        nxt = datetime(y + m // 12, m % 12 + 1, 1)
+        bold = QtGui.QTextCharFormat()
+        bold.setFontWeight(QtGui.QFont.Weight.Bold)
         for o in self.occurrences(first, nxt):
             d = o.start
             while d < o.end and d < nxt:
                 if d >= first:
-                    self.mini.mark_day(d.day)
+                    self.mini.setDateTextFormat(_qdate(d.date()), bold)
                 d = datetime.combine(d.date() + timedelta(days=1), datetime.min.time())
 
-    def _mini_picked(self, cal):
-        y, m, d = cal.get_date()
-        self.goto_date(date(y, m + 1, d))
+    def _mini_picked(self):
+        q = self.mini.selectedDate()
+        self.goto_date(date(q.year(), q.month(), q.day()))
 
-    def _view_toggled(self, btn, key):
-        if not btn.get_active():
-            return
-        anchor = self.view.anchor if hasattr(self, "current") else date.today()
+    def _view_toggled(self, key):
+        anchor = self.view.anchor if self.current else date.today()
         self.current = key
         self.views[key].anchor = anchor
         self.settings.set("view", key)
-        self.stack.set_visible_child_name(key)
+        self.stack.setCurrentWidget(self.views[key])
         self.refresh_view()
 
-    def _key(self, w, ev):
-        focus = self.get_focus()
-        if isinstance(focus, Gtk.Entry):
-            return False
-        k = Gdk.keyval_name(ev.keyval)
-        if ev.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK):
-            return False
-        if k in ("Left", "Page_Up"):
-            self.step(-1)
-        elif k in ("Right", "Page_Down"):
-            self.step(1)
-        elif k in ("t", "T"):
-            self.goto_date(date.today())
-        elif k in ("d", "D"):
-            self.view_buttons["day"].set_active(True)
-        elif k in ("w", "W"):
-            self.view_buttons["week"].set_active(True)
-        elif k in ("x", "X"):
-            self.view_buttons["workweek"].set_active(True)
-        elif k in ("m", "M"):
-            self.view_buttons["month"].set_active(True)
-        else:
-            return False
-        return True
-
-    def _remember_size(self, *a):
-        if not self.is_maximized():
-            w, h = self.get_size()
-            if [w, h] != self.settings.get("window_size"):
-                GLib.timeout_add(500, self._save_size)
-        return False
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._size_timer.start(500)
 
     def _save_size(self):
-        if not self.is_maximized():
-            self.settings.set("window_size", list(self.get_size()))
-        return False
+        if not (self.isMaximized() or self.isFullScreen()):
+            size = [self.width(), self.height()]
+            if size != self.settings.get("window_size"):
+                self.settings.set("window_size", size)
+
+    def closeEvent(self, ev):
+        self._save_size()
+        if self.settings.get("run_in_background"):
+            self.hide()
+            ev.ignore()
+            return
+        ev.accept()
+        self.app.quit()
 
     # -- sync status ---------------------------------------------------------------------------
     def _status_text(self):
@@ -531,61 +589,46 @@ class MainWindow(Gtk.ApplicationWindow):
     def set_status(self, st):
         self._status = st
         state = st.get("state")
-        if state == "syncing":
-            self.sync_stack.set_visible_child_name("spin")
-            self.sync_spinner.start()
-        else:
-            self.sync_spinner.stop()
-            self.sync_stack.set_visible_child_name("icon")
-        self.hb.set_subtitle(self._status_text())
+        self.sync_btn.setEnabled(state != "syncing")
+        self.subtitle_label.setText(self._status_text())
         msg = st.get("message") or ""
         if state == "offline":
-            self.status_label.set_text(msg)
+            self.status_label.setText(msg)
         elif state == "ok":
-            self.status_label.set_text(msg or "All changes are saved on Infomaniak.")
+            self.status_label.setText(msg or "All changes are saved on Infomaniak.")
         else:
-            self.status_label.set_text(msg if state != "syncing" else "")
+            self.status_label.setText(msg if state != "syncing" else "")
         warn = self.store.meta("kmeet_warning")
         if state in ("auth", "no-account"):
-            self._show_info(msg, Gtk.MessageType.WARNING, "Connect")
+            self._show_info(msg, "warning", "Connect")
         elif state == "error":
-            self._show_info(msg, Gtk.MessageType.ERROR, "Retry")
+            self._show_info(msg, "error", "Retry")
         elif warn and state == "ok":
-            self._show_info(warn, Gtk.MessageType.INFO, None)
+            self._show_info(warn, "info", None)
             self.store.set_meta("kmeet_warning", None)
         elif state == "ok":
             self.infobar.hide()
         tip = {"offline": "Offline – will retry automatically", "auth": "Token refused"}.get(state, "Sync now (Ctrl+R)")
-        self.sync_btn.set_tooltip_text(tip)
+        self.sync_btn.setToolTip(tip)
 
     def _show_info(self, text, kind, action):
-        self.info_label.set_text(text)
-        self.infobar.set_message_type(kind)
         self._info_kind = action
-        if action:
-            self.info_action.set_label(action)
-            self.info_action.show()
-        else:
-            self.info_action.hide()
-        self.info_label.show()
-        self.infobar.show()
+        self.infobar.show_message(text, kind, action)
 
-    def _info_response(self, bar, resp):
-        if resp == 1:
-            if getattr(self, "_info_kind", None) == "Connect":
-                self.show_account()
-            else:
-                self.engine.request()
-        bar.hide()
+    def _info_response(self):
+        if self._info_kind == "Connect":
+            self.show_account()
+        else:
+            self.engine.request()
 
     def show_account(self):
         AccountDialog(self, lambda: (self.engine.request(), self.infobar.hide()))
 
     def show_preferences(self):
         d = PreferencesDialog(self)
-        d.run()
-        d.destroy()
+        d.exec()
+        d.deleteLater()
 
     def set_background(self, enabled):
-        self.settings.set("run_in_background", enabled)
-        self.app.update_hold()
+        self.settings.set("run_in_background", bool(enabled))
+        self.app.update_background()

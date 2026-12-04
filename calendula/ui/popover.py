@@ -1,10 +1,10 @@
 """The small details card shown when an event is clicked."""
 
+import html
 from datetime import timedelta
 
-from gi.repository import Gtk, Gdk, Gio, GLib, Pango
-
-from .common import color_swatch, fmt_time
+from ..qt import QtCore, QtGui, QtWidgets, Qt
+from .common import ColorSwatch, fmt_time, fmt_date, dim, error_style, copy_text, open_url, themed_icon
 
 STATE_LABEL = {
     "ACCEPTED": ("✔", "accepted"),
@@ -20,11 +20,11 @@ def when_text(occ):
     if occ.all_day:
         last = e - timedelta(days=1)
         if last.date() <= s.date():
-            return s.strftime("%A %-d %B %Y") + " · all day"
-        return f"{s.strftime('%a %-d %b')} – {last.strftime('%a %-d %b %Y')} · all day"
+            return fmt_date(s, "%A %-d %B %Y") + " · all day"
+        return f"{fmt_date(s, '%a %-d %b')} – {fmt_date(last, '%a %-d %b %Y')} · all day"
     if s.date() == e.date():
-        return f"{s.strftime('%A %-d %B %Y')}\n{fmt_time(s)} – {fmt_time(e)}"
-    return f"{s.strftime('%a %-d %b %H:%M')} – {e.strftime('%a %-d %b %H:%M')}"
+        return f"{fmt_date(s, '%A %-d %B %Y')}\n{fmt_time(s)} – {fmt_time(e)}"
+    return f"{fmt_date(s, '%a %-d %b %H:%M')} – {fmt_date(e, '%a %-d %b %H:%M')}"
 
 
 def describe_rule(rule):
@@ -46,112 +46,135 @@ def describe_rule(rule):
     return txt
 
 
-class EventPopover(Gtk.Popover):
-    def __init__(self, ctl, occ, relative_to, rect):
-        super().__init__()
-        self.set_relative_to(relative_to)
-        self.set_pointing_to(rect)
-        self.set_position(Gtk.PositionType.RIGHT)
+class EventPopover(QtWidgets.QFrame):
+    """A popup next to the clicked event. Closes on a click outside (Qt.Popup)."""
+
+    WIDTH = 340
+
+    def __init__(self, ctl, occ, anchor_widget, rect):
+        super().__init__(anchor_widget.window(), Qt.WindowType.Popup)
+        self.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        self.setAutoFillBackground(True)
         self.ctl, self.occ = ctl, occ
+        self._anchor, self._rect = anchor_widget, rect
         ev = occ.event
         cal = ctl.store.calendar(ev.calendar_id) or {"name": "?", "color": None}
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_border_width(14)
-        box.set_size_request(320, -1)
+        box = QtWidgets.QVBoxLayout(self)
+        box.setContentsMargins(14, 14, 14, 14)
+        box.setSpacing(8)
+        self.setFixedWidth(self.WIDTH)
 
-        head = Gtk.Box(spacing=8)
-        head.pack_start(color_swatch(ctl.color_for(ev), 14), False, False, 0)
-        title = Gtk.Label(label=ev.title or "(no title)", xalign=0)
-        title.get_style_context().add_class("cal-pop-title")
-        title.set_line_wrap(True)
-        title.set_max_width_chars(34)
-        head.pack_start(title, True, True, 0)
-        box.pack_start(head, False, False, 0)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(ColorSwatch(ctl.color_for(ev), 14), 0, Qt.AlignmentFlag.AlignTop)
+        title = self._label(ev.title or "(no title)")
+        f = title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.25)
+        f.setBold(True)
+        title.setFont(f)
+        title.setObjectName("pop-title")
+        head.addWidget(title, 1)
+        box.addLayout(head)
 
-        box.pack_start(self._label(when_text(occ)), False, False, 0)
+        box.addWidget(self._label(when_text(occ)))
         if ev.is_recurring:
-            box.pack_start(self._label("⟳ " + describe_rule(ev.rrule), dim=True), False, False, 0)
-        box.pack_start(self._label(f"Calendar: {cal['name']}", dim=True), False, False, 0)
+            box.addWidget(self._label("⟳ " + describe_rule(ev.rrule), dim_=True))
+        box.addWidget(self._label(f"Calendar: {cal['name']}", dim_=True))
         if ev.location:
-            box.pack_start(self._label("📍 " + ev.location), False, False, 0)
+            box.addWidget(self._label("📍 " + ev.location))
 
         if ev.meet_url:
-            mrow = Gtk.Box(spacing=6)
-            join = Gtk.Button(label="Join kMeet meeting")
-            join.get_style_context().add_class("suggested-action")
-            join.connect("clicked", lambda *a: (Gio.AppInfo.launch_default_for_uri(ev.meet_url, None), self.popdown()))
-            mrow.pack_start(join, False, False, 0)
-            copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic", Gtk.IconSize.BUTTON)
-            copy.set_tooltip_text("Copy meeting link")
-            copy.connect("clicked", self._copy_link)
-            mrow.pack_start(copy, False, False, 0)
-            box.pack_start(mrow, False, False, 0)
-            link = self._label(ev.meet_url, dim=True)
-            link.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-            box.pack_start(link, False, False, 0)
+            mrow = QtWidgets.QHBoxLayout()
+            join = QtWidgets.QPushButton("Join kMeet meeting")
+            join.setDefault(True)
+            join.clicked.connect(lambda: (open_url(ev.meet_url), self.close()))
+            mrow.addWidget(join)
+            copy = QtWidgets.QToolButton()
+            copy.setIcon(themed_icon(["edit-copy-symbolic", "edit-copy"]))
+            if copy.icon().isNull():
+                copy.setText("Copy")
+            copy.setToolTip("Copy meeting link")
+            copy.clicked.connect(lambda: copy_text(ev.meet_url))
+            mrow.addWidget(copy)
+            mrow.addStretch(1)
+            box.addLayout(mrow)
+            link = self._label("", dim_=True, wrap=False)
+            fm = link.fontMetrics()
+            link.setText(fm.elidedText(ev.meet_url, Qt.TextElideMode.ElideMiddle, self.WIDTH - 30))
+            link.setToolTip(ev.meet_url)
+            box.addWidget(link)
         elif ev.kmeet_pending:
-            box.pack_start(self._label("🎥 kMeet link will be created at the next sync", dim=True), False, False, 0)
+            box.addWidget(self._label("🎥 kMeet link will be created at the next sync", dim_=True))
 
         guests = [a for a in ev.attendees if a.get("address")]
+        weak = self.palette().color(QtGui.QPalette.ColorRole.PlaceholderText).name()
         if guests:
-            box.pack_start(self._label(f"<b>{len(guests)} participant(s)</b>", markup=True), False, False, 0)
+            box.addWidget(self._label(f"<b>{len(guests)} participant(s)</b>", rich=True))
             for a in guests:
                 sym, word = STATE_LABEL.get(str(a.get("state", "")).upper(), ("•", ""))
                 name = a.get("name") or a.get("address")
                 extra = " (organizer)" if a.get("organizer") else ""
-                txt = f"{sym}  {GLib.markup_escape_text(name)}{extra}  <span alpha='60%'>{word}</span>"
-                box.pack_start(self._label(txt, markup=True), False, False, 0)
+                txt = (f"{sym}&nbsp;&nbsp;{html.escape(name)}{extra}&nbsp;&nbsp;"
+                       f"<span style='color: {weak}'>{word}</span>")
+                box.addWidget(self._label(txt, rich=True))
 
         if ev.description:
-            desc = self._label(ev.description.strip())
-            desc.set_lines(8)
-            desc.set_ellipsize(Pango.EllipsizeMode.END)
-            desc.set_selectable(True)
-            box.pack_start(desc, False, False, 0)
+            text = ev.description.strip()
+            lines = text.splitlines()
+            if len(lines) > 8:
+                text = "\n".join(lines[:8]) + " …"
+            desc = self._label(text)
+            desc.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            box.addWidget(desc)
 
         if ev.error:
-            box.pack_start(self._label(f"⚠ Infomaniak refused the last change: {ev.error}", cls="cal-error"),
-                           False, False, 0)
+            box.addWidget(error_style(self._label(f"⚠ Infomaniak refused the last change: {ev.error}")))
         elif ev.dirty:
-            box.pack_start(self._label("Saved on this PC – waiting to sync", dim=True), False, False, 0)
+            box.addWidget(self._label("Saved on this PC – waiting to sync", dim_=True))
 
-        btns = Gtk.Box(spacing=6)
-        btns.set_margin_top(4)
+        btns = QtWidgets.QHBoxLayout()
+        btns.setContentsMargins(0, 4, 0, 0)
         if ctl.can_edit(ev):
-            edit = Gtk.Button(label="Edit")
-            edit.connect("clicked", lambda *a: (self.popdown(), ctl.edit_event(occ)))
-            btns.pack_end(edit, False, False, 0)
-            delete = Gtk.Button(label="Delete")
-            delete.get_style_context().add_class("destructive-action")
-            delete.connect("clicked", lambda *a: (self.popdown(), ctl.delete_occurrence(occ)))
-            btns.pack_end(delete, False, False, 0)
             if ev.error:
-                discard = Gtk.Button(label="Discard my change")
-                discard.connect("clicked", lambda *a: (self.popdown(), ctl.discard_change(ev)))
-                btns.pack_start(discard, False, False, 0)
+                discard = QtWidgets.QPushButton("Discard my change")
+                discard.clicked.connect(lambda: (self.close(), ctl.discard_change(ev)))
+                btns.addWidget(discard)
+            btns.addStretch(1)
+            delete = QtWidgets.QPushButton("Delete")
+            delete.clicked.connect(lambda: (self.close(), ctl.delete_occurrence(occ)))
+            btns.addWidget(delete)
+            edit = QtWidgets.QPushButton("Edit")
+            edit.clicked.connect(lambda: (self.close(), ctl.edit_event(occ)))
+            btns.addWidget(edit)
         else:
-            btns.pack_start(self._label("Read-only calendar", dim=True), False, False, 0)
-        box.pack_start(btns, False, False, 0)
-        self.add(box)
-        box.show_all()
+            btns.addWidget(self._label("Read-only calendar", dim_=True))
+        box.addLayout(btns)
 
     @staticmethod
-    def _label(text, dim=False, markup=False, cls=None):
-        lab = Gtk.Label(xalign=0)
-        if markup:
-            lab.set_markup(text)
-        else:
-            lab.set_text(text)
-        lab.set_line_wrap(True)
-        lab.set_max_width_chars(42)
-        if dim:
-            lab.get_style_context().add_class("cal-dim")
-        if cls:
-            lab.get_style_context().add_class(cls)
+    def _label(text, dim_=False, rich=False, wrap=True):
+        lab = QtWidgets.QLabel()
+        lab.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
+        lab.setText(text)
+        lab.setWordWrap(wrap)
+        if dim_:
+            dim(lab)
         return lab
 
-    def _copy_link(self, *a):
-        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        cb.set_text(self.occ.event.meet_url, -1)
-        cb.store()
+    def popup(self):
+        """Show to the right of the event rectangle, or to the left when there is no room."""
+        self.adjustSize()
+        x, y, w, h = self._rect
+        top_left = self._anchor.mapToGlobal(QtCore.QPoint(int(x), int(y)))
+        screen = (self._anchor.screen() or QtGui.QGuiApplication.primaryScreen()).availableGeometry()
+        size = self.sizeHint()
+        px = top_left.x() + int(w) + 8
+        if px + size.width() > screen.right():
+            px = top_left.x() - size.width() - 8
+        px = max(screen.left(), px)
+        py = min(max(screen.top(), top_left.y()), screen.bottom() - size.height())
+        self.move(px, py)
+        self.show()
+
+    def popdown(self):
+        self.close()

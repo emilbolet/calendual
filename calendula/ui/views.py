@@ -1,13 +1,10 @@
-"""Day, week and month views, drawn with cairo."""
+"""Day, week and month views, drawn with QPainter."""
 
 from datetime import date, datetime, timedelta
 
-from gi.repository import Gtk, Gdk, GLib, Pango
-
-from .common import Theme, hex_rgb, text_on, rounded, draw_text, rect, fmt_time
-
-PRESS_MASK = (Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
-              Gdk.EventMask.POINTER_MOTION_MASK)
+from ..qt import QtCore, QtWidgets, Qt
+from .common import (Theme, hex_rgb, text_on, qcolor, painter, fill_rect, rounded, circle, draw_text,
+                     text_width, fmt_time, fmt_date, CENTER, RIGHT)
 
 
 def week_start_of(d, week_start):
@@ -69,7 +66,51 @@ def assign_lanes(items, key_start, key_end):
     return out, len(lanes_end)
 
 
-class TimeGridView(Gtk.Box):
+class _Mouse:
+    """What the views need from a Qt mouse event: x, y, button, double."""
+    __slots__ = ("x", "y", "left", "double")
+
+    def __init__(self, ev, double=False):
+        pos = ev.position()
+        self.x, self.y = pos.x(), pos.y()
+        self.left = ev.button() == Qt.MouseButton.LeftButton or bool(ev.buttons() & Qt.MouseButton.LeftButton)
+        self.double = double
+
+
+class Canvas(QtWidgets.QWidget):
+    """A widget whose painting and mouse handling are done by its owner's methods."""
+
+    def __init__(self, paint, press=None, motion=None, release=None, parent=None):
+        super().__init__(parent)
+        self._paint, self._press, self._motion, self._release = paint, press, motion, release
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+
+    def paintEvent(self, ev):
+        p = painter(self)
+        try:
+            self._paint(self, p)
+        finally:
+            p.end()
+
+    def mousePressEvent(self, ev):
+        if self._press:
+            self._press(self, _Mouse(ev))
+
+    def mouseDoubleClickEvent(self, ev):
+        if self._press:
+            self._press(self, _Mouse(ev, double=True))
+
+    def mouseMoveEvent(self, ev):
+        if self._motion:
+            self._motion(self, _Mouse(ev))
+
+    def mouseReleaseEvent(self, ev):
+        if self._release:
+            self._release(self, _Mouse(ev))
+
+
+class TimeGridView(QtWidgets.QWidget):
     HOUR_H = 46
     GUTTER = 58
     HEAD_H = 46
@@ -77,36 +118,31 @@ class TimeGridView(Gtk.Box):
     SNAP = 15
 
     def __init__(self, ctl, ndays, workweek=False):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        super().__init__()
         self.ctl, self.ndays, self.workweek = ctl, ndays, workweek
         self.anchor = date.today()
-        self.header = Gtk.DrawingArea()
-        self.header.add_events(PRESS_MASK)
-        self.header.connect("draw", self._draw_header)
-        self.header.connect("button-press-event", self._hdr_press)
-        self.header.connect("button-release-event", self._hdr_release)
-        self.header.connect("motion-notify-event", self._hdr_motion)
-        self.grid = Gtk.DrawingArea()
-        self.grid.set_size_request(-1, 24 * self.HOUR_H + 1)
-        self.grid.add_events(PRESS_MASK)
-        self.grid.connect("draw", self._draw_grid)
-        self.grid.connect("button-press-event", self._press)
-        self.grid.connect("button-release-event", self._release)
-        self.grid.connect("motion-notify-event", self._motion)
-        self.grid.connect("size-allocate", lambda *a: self.header.queue_draw())
-        self.sw = Gtk.ScrolledWindow()
-        self.sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.sw.add(self.grid)
-        self.pack_start(self.header, False, False, 0)
-        self.pack_start(Gtk.Separator(), False, False, 0)
-        self.pack_start(self.sw, True, True, 0)
+        self.header = Canvas(self._draw_header, self._hdr_press, self._hdr_motion, self._hdr_release)
+        self.grid = Canvas(self._draw_grid, self._press, self._motion, self._release)
+        self.grid.setFixedHeight(24 * self.HOUR_H + 1)
+        self.sw = QtWidgets.QScrollArea()
+        self.sw.setWidget(self.grid)
+        self.sw.setWidgetResizable(True)
+        self.sw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sw.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.header)
+        lay.addWidget(self.sw, 1)
         self.segs, self.bars, self.nlanes = [], [], 0
+        self.lanes, self.bar_span = {}, {}
         self.rects, self.hdr_rects = [], []
         self.drag = None
         self.hdrag = None
         self._scrolled = False
-        GLib.timeout_add_seconds(60, self._tick)
-        self.grid.connect("map", lambda *a: GLib.idle_add(self._initial_scroll))
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(60_000)
 
     # -- range -----------------------------------------------------------
     def first_day(self):
@@ -128,7 +164,7 @@ class TimeGridView(Gtk.Box):
     def title(self):
         days = self.days()
         if self.ndays == 1:
-            return days[0].strftime("%A %-d %B %Y")
+            return fmt_date(days[0], "%A %-d %B %Y")
         a, b = days[0], days[-1]
         wk = a.isocalendar()[1] if self.ctl.week_start == 0 else (a + timedelta(days=1)).isocalendar()[1]
         if a.month == b.month:
@@ -139,19 +175,21 @@ class TimeGridView(Gtk.Box):
         self.anchor += timedelta(days=(1 if self.ndays == 1 else 7) * direction)
 
     def _tick(self):
-        self.grid.queue_draw()
-        self.header.queue_draw()
-        return True
+        self.grid.update()
+        self.header.update()
 
-    def _initial_scroll(self):
+    def showEvent(self, ev):
+        super().showEvent(ev)
         if not self._scrolled:
-            self.scroll_to_hour(self.ctl.settings.get("day_start_hour") or 7)
             self._scrolled = True
-        return False
+            QtCore.QTimer.singleShot(0, lambda: self.scroll_to_hour(self.ctl.settings.get("day_start_hour") or 7))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.header.update()
 
     def scroll_to_hour(self, h):
-        adj = self.sw.get_vadjustment()
-        adj.set_value(max(0, h * self.HOUR_H - 8))
+        self.sw.verticalScrollBar().setValue(int(max(0, h * self.HOUR_H - 8)))
 
     # -- data -----------------------------------------------------------------
     def refresh(self):
@@ -184,13 +222,13 @@ class TimeGridView(Gtk.Box):
         self.lanes, self.nlanes = assign_lanes(
             bars, lambda o: self.bar_span[id(o)][0], lambda o: self.bar_span[id(o)][1])
         self.bars = bars
-        self.header.set_size_request(-1, self.HEAD_H + max(1, self.nlanes) * self.LANE_H + 6)
-        self.header.queue_draw()
-        self.grid.queue_draw()
+        self.header.setFixedHeight(self.HEAD_H + max(1, self.nlanes) * self.LANE_H + 6)
+        self.header.update()
+        self.grid.update()
 
     # -- geometry ------------------------------------------------------------------
     def colw(self):
-        w = self.grid.get_allocated_width() or 700
+        w = self.grid.width() or 700
         return (w - self.GUTTER) / self.ndays
 
     def xy_to_time(self, x, y, snap=True):
@@ -217,37 +255,29 @@ class TimeGridView(Gtk.Box):
         return x, y + 1, max(8, width - 2), h
 
     # -- drawing ------------------------------------------------------------------
-    def _draw_header(self, w, cr):
+    def _draw_header(self, w, p):
         th = Theme(w)
-        W = self.grid.get_allocated_width() or w.get_allocated_width()
-        H = w.get_allocated_height()
+        W = self.grid.width() or w.width()
+        H = w.height()
         cw = (W - self.GUTTER) / self.ndays
-        cr.set_source_rgb(*th.bg)
-        cr.paint()
+        fill_rect(p, 0, 0, w.width(), H, qcolor(th.bg))
         today = date.today()
         self.hdr_rects = []
+        line = qcolor(th.fg, 0.12)
         for i, d in enumerate(self.days()):
             x = self.GUTTER + i * cw
             if d.weekday() >= 5:
-                cr.set_source_rgb(*th.weekend)
-                cr.rectangle(x, 0, cw, H)
-                cr.fill()
-            th.line(cr)
-            cr.rectangle(x, 0, 1, H)
-            cr.fill()
+                fill_rect(p, x, 0, cw, H, qcolor(th.weekend))
+            fill_rect(p, x, 0, 1, H, line)
             label = d.strftime("%A" if self.ndays == 1 else "%a").capitalize()
-            draw_text(cr, th, label, x + 8, 6, cw - 12, size=9, alpha=0.7)
+            draw_text(p, th, label, x + 8, 6, cw - 12, size=9, alpha=0.7)
             num = str(d.day)
             if d == today:
-                cr.set_source_rgb(*th.accent)
-                cr.arc(x + 20, 32, 12, 0, 6.2832)
-                cr.fill()
-                draw_text(cr, th, num, x + 8, 22, 24, size=12, bold=True,
-                          color=text_on(th.accent), align=Pango.Alignment.CENTER)
+                circle(p, x + 20, 32, 12, qcolor(th.accent))
+                draw_text(p, th, num, x + 8, 23, 24, size=12, bold=True, color=text_on(th.accent), align=CENTER)
             else:
-                draw_text(cr, th, num, x + 8, 22, 24, size=12, bold=True, align=Pango.Alignment.CENTER)
-        draw_text(cr, th, "all-day", 4, self.HEAD_H + 3, self.GUTTER - 8, size=7.5, alpha=0.55,
-                  align=Pango.Alignment.RIGHT)
+                draw_text(p, th, num, x + 8, 23, 24, size=12, bold=True, align=CENTER)
+        draw_text(p, th, "all-day", 4, self.HEAD_H + 3, self.GUTTER - 8, size=7.5, alpha=0.55, align=RIGHT)
         for o in self.bars:
             s, e = self.bar_span[id(o)]
             if self.hdrag and self.hdrag.get("occ") is o and self.hdrag.get("moved"):
@@ -257,59 +287,44 @@ class TimeGridView(Gtk.Box):
             x = self.GUTTER + s * cw + 2
             y = self.HEAD_H + lane * self.LANE_H + 1
             bw = (e - s) * cw - 4
-            self._draw_bar(cr, th, o, x, y, bw, self.LANE_H - 3)
+            self._draw_bar(p, th, o, x, y, bw, self.LANE_H - 3)
             self.hdr_rects.append(((x, y, bw, self.LANE_H - 3), o))
-        th.line(cr, 0.18)
-        cr.rectangle(0, H - 1, W, 1)
-        cr.fill()
+        fill_rect(p, 0, H - 1, w.width(), 1, qcolor(th.fg, 0.18))
 
-    def _draw_bar(self, cr, th, o, x, y, w, h):
+    def _draw_bar(self, p, th, o, x, y, w, h):
         rgb = hex_rgb(self.ctl.color_for(o.event))
-        cr.set_source_rgba(*rgb, 0.55 if o.event.dirty else 0.92)
-        rounded(cr, x, y, w, h, 4)
-        cr.fill()
+        rounded(p, x, y, w, h, 4, qcolor(rgb, 0.55 if o.event.dirty else 0.92))
         label = o.event.title or "(no title)"
         if not o.all_day:
             label = f"{fmt_time(o.start)} {label}"
-        draw_text(cr, th, label, x + 6, y + 2, w - 10, size=8.5, bold=True, color=text_on(rgb))
+        draw_text(p, th, label, x + 6, y + 2, w - 10, size=8.5, bold=True, color=text_on(rgb))
 
-    def _draw_grid(self, w, cr):
+    def _draw_grid(self, w, p):
         th = Theme(w)
-        W, H = w.get_allocated_width(), w.get_allocated_height()
+        W, H = w.width(), w.height()
         cw = (W - self.GUTTER) / self.ndays
-        cr.set_source_rgb(*th.bg)
-        cr.paint()
+        fill_rect(p, 0, 0, W, H, qcolor(th.bg))
         days = self.days()
         for i, d in enumerate(days):
             if d.weekday() >= 5:
-                cr.set_source_rgb(*th.weekend)
-                cr.rectangle(self.GUTTER + i * cw, 0, cw, H)
-                cr.fill()
+                fill_rect(p, self.GUTTER + i * cw, 0, cw, H, qcolor(th.weekend))
         for h in range(24):
             y = h * self.HOUR_H
-            th.line(cr, 0.13)
-            cr.rectangle(self.GUTTER, y, W - self.GUTTER, 1)
-            cr.fill()
-            th.line(cr, 0.05)
-            cr.rectangle(self.GUTTER, y + self.HOUR_H / 2, W - self.GUTTER, 1)
-            cr.fill()
+            fill_rect(p, self.GUTTER, y, W - self.GUTTER, 1, qcolor(th.fg, 0.13))
+            fill_rect(p, self.GUTTER, y + self.HOUR_H / 2, W - self.GUTTER, 1, qcolor(th.fg, 0.05))
             if h:
-                draw_text(cr, th, f"{h:02d}:00", 4, y - 8, self.GUTTER - 12, size=8, alpha=0.6,
-                          align=Pango.Alignment.RIGHT)
+                draw_text(p, th, f"{h:02d}:00", 4, y - 8, self.GUTTER - 12, size=8, alpha=0.6, align=RIGHT)
         for i in range(self.ndays):
-            th.line(cr, 0.13)
-            cr.rectangle(self.GUTTER + i * cw, 0, 1, H)
-            cr.fill()
+            fill_rect(p, self.GUTTER + i * cw, 0, 1, H, qcolor(th.fg, 0.13))
         # selection
         if self.drag and self.drag["mode"] == "select" and self.drag.get("moved"):
             a, b = sorted([self.drag["t0"], self.drag["t1"]])
             if b == a:
                 b = a + timedelta(minutes=self.SNAP)
             di = self.drag["day"]
-            cr.set_source_rgba(*th.accent, 0.3)
-            rounded(cr, self.GUTTER + di * cw + 2, self.y_of(a), cw - 6, self.y_of(b) - self.y_of(a) if b.date() == a.date() else H - self.y_of(a), 4)
-            cr.fill()
-            draw_text(cr, th, f"{fmt_time(a)} – {fmt_time(b)}", self.GUTTER + di * cw + 8, self.y_of(a) + 3,
+            hh = self.y_of(b) - self.y_of(a) if b.date() == a.date() else H - self.y_of(a)
+            rounded(p, self.GUTTER + di * cw + 2, self.y_of(a), cw - 6, hh, 4, qcolor(th.accent, 0.3))
+            draw_text(p, th, f"{fmt_time(a)} – {fmt_time(b)}", self.GUTTER + di * cw + 8, self.y_of(a) + 3,
                       cw - 14, size=8.5, bold=True)
         # events
         self.rects = []
@@ -317,9 +332,9 @@ class TimeGridView(Gtk.Box):
         for s in self.segs:
             x, y, ww, hh = self.seg_rect(s)
             if dragging is s.occ:
-                self._draw_block(cr, th, s.occ, x, y, ww, hh, alpha=0.3, start=s.start, end=s.end)
+                self._draw_block(p, th, s.occ, x, y, ww, hh, alpha=0.3, start=s.start, end=s.end)
                 continue
-            self._draw_block(cr, th, s.occ, x, y, ww, hh, start=s.start, end=s.end)
+            self._draw_block(p, th, s.occ, x, y, ww, hh, start=s.start, end=s.end)
             self.rects.append(((x, y, ww, hh), s))
         if dragging is not None:
             s = self.drag["seg"]
@@ -328,29 +343,22 @@ class TimeGridView(Gtk.Box):
             shift = max(-s.day, min(self.ndays - 1 - s.day, shift))
             x, y, ww, hh = self.seg_rect(s, shift, ns, ne)
             x = self.GUTTER + (s.day + shift) * cw + 2
-            self._draw_block(cr, th, s.occ, x, y, cw - 8, hh, alpha=0.85, start=ns, end=ne, outline=True)
+            self._draw_block(p, th, s.occ, x, y, cw - 8, hh, alpha=0.85, start=ns, end=ne, outline=True)
         # now line
         now = datetime.now()
         for i, d in enumerate(days):
             if d == now.date():
                 y = self.y_of(now)
-                cr.set_source_rgb(*th.now)
-                cr.rectangle(self.GUTTER + i * cw, y - 1, cw, 2)
-                cr.fill()
-                cr.arc(self.GUTTER + i * cw, y, 4, 0, 6.2832)
-                cr.fill()
+                fill_rect(p, self.GUTTER + i * cw, y - 1, cw, 2, qcolor(th.now))
+                circle(p, self.GUTTER + i * cw, y, 4, qcolor(th.now))
 
-    def _draw_block(self, cr, th, o, x, y, w, h, alpha=None, start=None, end=None, outline=False):
+    def _draw_block(self, p, th, o, x, y, w, h, alpha=None, start=None, end=None, outline=False):
         rgb = hex_rgb(self.ctl.color_for(o.event))
         a = alpha if alpha is not None else (0.6 if o.event.dirty else 0.92)
-        cr.set_source_rgba(*rgb, a)
-        rounded(cr, x, y, w, h, 5)
-        cr.fill()
+        rounded(p, x, y, w, h, 5, qcolor(rgb, a))
         if outline or o.event.error:
-            cr.set_source_rgba(*(th.now if o.event.error else th.fg), 0.9)
-            cr.set_line_width(1.5)
-            rounded(cr, x + 0.75, y + 0.75, w - 1.5, h - 1.5, 5)
-            cr.stroke()
+            rounded(p, x + 0.75, y + 0.75, w - 1.5, h - 1.5, 5, None,
+                    qcolor(th.now if o.event.error else th.fg, 0.9))
         fg = text_on(rgb)
         title = o.event.title or "(no title)"
         if o.event.meet_url or o.event.kmeet_pending:
@@ -359,15 +367,18 @@ class TimeGridView(Gtk.Box):
             title += " ⟳"
         start, end = start or o.start, end or o.end
         if h < 34:
-            draw_text(cr, th, f"{title}  {fmt_time(start)}", x + 5, y + 2, w - 8, size=8.5, bold=True, color=fg)
+            draw_text(p, th, f"{title}  {fmt_time(start)}", x + 5, y + 2, w - 8, size=8.5, bold=True, color=fg)
             return
-        draw_text(cr, th, title, x + 5, y + 3, w - 8, h - 22, size=8.5, bold=True, color=fg, wrap=True)
+        draw_text(p, th, title, x + 5, y + 3, w - 8, h - 22, size=8.5, bold=True, color=fg, wrap=True)
         sub = f"{fmt_time(start)} – {fmt_time(end)}"
         if o.event.location:
             sub += f" · {o.event.location}"
         lines = 1 if h < 60 else 2
-        draw_text(cr, th, sub, x + 5, y + h - 4 - 15 * lines, w - 8, 15 * lines, size=8, color=fg,
-                  alpha=0.9, wrap=lines > 1)
+        if lines == 1:
+            draw_text(p, th, sub, x + 5, y + h - 19, w - 8, size=8, color=fg, alpha=0.9)
+        else:
+            draw_text(p, th, sub, x + 5, y + h - 4 - 15 * lines, w - 8, 15 * lines, size=8, color=fg,
+                      alpha=0.9, wrap=True)
 
     # -- grid interaction ------------------------------------------------------------------
     def _hit(self, x, y):
@@ -377,38 +388,37 @@ class TimeGridView(Gtk.Box):
         return None, None
 
     def _press(self, w, ev):
-        if ev.button != 1:
-            return False
-        if ev.type == Gdk.EventType._2BUTTON_PRESS:
+        if not ev.left:
+            return
+        if ev.double:
             s, _ = self._hit(ev.x, ev.y)
             if s is None:
                 t, di = self.xy_to_time(ev.x, ev.y)
                 t = t.replace(minute=(t.minute // 30) * 30)
                 self.drag = None
                 self.ctl.create_event(t, t + timedelta(hours=1), False)
-            return True
+            return
         s, r = self._hit(ev.x, ev.y)
         t, di = self.xy_to_time(ev.x, ev.y)
         if s is not None:
             editable = self.ctl.can_edit(s.occ.event)
-            mode = "press"
             resize = editable and ev.y > r[1] + r[3] - 7 and s.end == s.occ.end
-            self.drag = {"mode": mode, "seg": s, "rect": r, "x0": ev.x, "y0": ev.y, "t0": t,
+            self.drag = {"mode": "press", "seg": s, "rect": r, "x0": ev.x, "y0": ev.y, "t0": t,
                          "resize": resize, "editable": editable,
                          "new_start": s.occ.start, "new_end": s.occ.end}
         else:
             self.drag = {"mode": "select", "day": di, "t0": t, "t1": t, "x0": ev.x, "y0": ev.y, "moved": False}
-        return True
 
     def _motion(self, w, ev):
         if not self.drag:
             s, r = self._hit(ev.x, ev.y)
-            win = w.get_window()
-            if win:
-                name = "ns-resize" if (s and self.ctl.can_edit(s.occ.event) and ev.y > r[1] + r[3] - 7
-                                       and s.end == s.occ.end) else ("pointer" if s else "default")
-                win.set_cursor(Gdk.Cursor.new_from_name(w.get_display(), name))
-            return False
+            if s and self.ctl.can_edit(s.occ.event) and ev.y > r[1] + r[3] - 7 and s.end == s.occ.end:
+                w.setCursor(Qt.CursorShape.SizeVerCursor)
+            elif s:
+                w.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                w.unsetCursor()
+            return
         d = self.drag
         if d["mode"] == "select":
             t, _ = self.xy_to_time(ev.x, ev.y)
@@ -416,8 +426,8 @@ class TimeGridView(Gtk.Box):
             if abs(ev.y - d["y0"]) > 4:
                 d["moved"] = True
             d["t1"] = t
-            self.grid.queue_draw()
-            return True
+            self.grid.update()
+            return
         if d["mode"] == "press" and d["editable"] and (abs(ev.x - d["x0"]) > 4 or abs(ev.y - d["y0"]) > 4):
             d["mode"] = "resize" if d["resize"] else "move"
         if d["mode"] in ("move", "resize"):
@@ -429,26 +439,24 @@ class TimeGridView(Gtk.Box):
             else:
                 end = max(o.start + timedelta(minutes=self.SNAP), t)
                 d["new_start"], d["new_end"] = o.start, end
-            self.grid.queue_draw()
-        return True
+            self.grid.update()
 
     def _release(self, w, ev):
         d, self.drag = self.drag, None
-        if not d or ev.button != 1:
-            return False
+        if not d:
+            return
         if d["mode"] == "select":
             a, b = sorted([d["t0"], d["t1"]])
             if d["moved"] and b > a:
                 self.ctl.create_event(a, b, False)
-            self.grid.queue_draw()
+            self.grid.update()
         elif d["mode"] == "press":
-            self.ctl.show_event(d["seg"].occ, self.grid, rect(*d["rect"]))
+            self.ctl.show_event(d["seg"].occ, self.grid, d["rect"])
         elif d["mode"] in ("move", "resize"):
             o = d["seg"].occ
             if (d["new_start"], d["new_end"]) != (o.start, o.end):
                 self.ctl.move_occurrence(o, d["new_start"], d["new_end"])
-            self.grid.queue_draw()
-        return True
+            self.grid.update()
 
     # -- header interaction ------------------------------------------------------------------
     def _hdr_hit(self, x, y):
@@ -462,59 +470,58 @@ class TimeGridView(Gtk.Box):
         return int(max(0, min(self.ndays - 1, (x - self.GUTTER) // cw)))
 
     def _hdr_press(self, w, ev):
-        if ev.button != 1:
-            return False
+        if not ev.left:
+            return
         o, r = self._hdr_hit(ev.x, ev.y)
-        if ev.type == Gdk.EventType._2BUTTON_PRESS:
+        if ev.double:
             if o is None and ev.y > self.HEAD_H - 4:
                 d = self.days()[self._hdr_day(ev.x)]
                 self.hdrag = None
                 self.ctl.create_event(dt(d), dt(d) + timedelta(days=1), True)
-            return True
+            return
         if o is not None:
             self.hdrag = {"occ": o, "rect": r, "day0": self._hdr_day(ev.x), "shift": 0, "moved": False,
                           "editable": self.ctl.can_edit(o.event)}
         elif ev.y < self.HEAD_H and self.ndays > 1 and ev.x > self.GUTTER:
             self.ctl.goto_day(self.days()[self._hdr_day(ev.x)])
-        return True
 
     def _hdr_motion(self, w, ev):
-        if not self.hdrag or not self.hdrag["editable"]:
-            return False
+        if not self.hdrag:
+            o, _ = self._hdr_hit(ev.x, ev.y)
+            if o is not None or (ev.y < self.HEAD_H and self.ndays > 1 and ev.x > self.GUTTER):
+                w.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                w.unsetCursor()
+            return
+        if not self.hdrag["editable"]:
+            return
         shift = self._hdr_day(ev.x) - self.hdrag["day0"]
         if shift != self.hdrag["shift"]:
             self.hdrag["shift"] = shift
             self.hdrag["moved"] = True
-            self.header.queue_draw()
-        return True
+            self.header.update()
 
     def _hdr_release(self, w, ev):
         d, self.hdrag = self.hdrag, None
         if not d:
-            return False
+            return
         o = d["occ"]
         if d["moved"] and d["shift"]:
             delta = timedelta(days=d["shift"])
             self.ctl.move_occurrence(o, o.start + delta, o.end + delta)
         else:
-            self.ctl.show_event(o, self.header, rect(*d["rect"]))
-        self.header.queue_draw()
-        return True
+            self.ctl.show_event(o, self.header, d["rect"])
+        self.header.update()
 
 
-class MonthView(Gtk.DrawingArea):
+class MonthView(Canvas):
     HEAD_H = 26
     CHIP_H = 18
 
     def __init__(self, ctl):
-        super().__init__()
+        super().__init__(self._draw, self._press, self._motion, self._release)
         self.ctl = ctl
         self.anchor = date.today()
-        self.add_events(PRESS_MASK)
-        self.connect("draw", self._draw)
-        self.connect("button-press-event", self._press)
-        self.connect("button-release-event", self._release)
-        self.connect("motion-notify-event", self._motion)
         self.occs = []
         self.chip_rects, self.more_rects, self.num_rects = [], [], []
         self.drag = None
@@ -539,25 +546,24 @@ class MonthView(Gtk.DrawingArea):
         self.occs = sorted(self.ctl.occurrences(a, b),
                            key=lambda o: (not (o.all_day or o.end - o.start >= timedelta(hours=24)), o.start,
                                           -(o.end - o.start).total_seconds()))
-        self.queue_draw()
+        self.update()
 
     def _cell(self, x, y):
-        W, H = self.get_allocated_width(), self.get_allocated_height()
+        W, H = self.width(), self.height()
         cw, ch = W / 7, (H - self.HEAD_H) / 6
         c = int(max(0, min(6, x // cw)))
         r = int(max(0, min(5, (y - self.HEAD_H) // ch)))
         return self.first_day() + timedelta(days=r * 7 + c)
 
-    def _draw(self, w, cr):
+    def _draw(self, w, p):
         th = Theme(w)
-        W, H = w.get_allocated_width(), w.get_allocated_height()
+        W, H = w.width(), w.height()
         cw, ch = W / 7, (H - self.HEAD_H) / 6
-        cr.set_source_rgb(*th.bg)
-        cr.paint()
+        fill_rect(p, 0, 0, W, H, qcolor(th.bg))
         first = self.first_day()
         for c in range(7):
             d = first + timedelta(days=c)
-            draw_text(cr, th, d.strftime("%a").capitalize(), c * cw + 8, 5, cw - 12, size=9, alpha=0.65)
+            draw_text(p, th, d.strftime("%a").capitalize(), c * cw + 8, 5, cw - 12, size=9, alpha=0.65)
         per_day = {}
         for o in self.occs:
             end = o.end - timedelta(seconds=1) if o.end > o.start else o.end
@@ -568,64 +574,53 @@ class MonthView(Gtk.DrawingArea):
         today = date.today()
         self.chip_rects, self.more_rects, self.num_rects = [], [], []
         drag_target = self._cell(*self.drag["pos"]) if self.drag and self.drag.get("moved") else None
+        line = qcolor(th.fg, 0.12)
         for r in range(6):
             for c in range(7):
                 d = first + timedelta(days=r * 7 + c)
                 x, y = c * cw, self.HEAD_H + r * ch
                 if d.month != self.anchor.month:
-                    cr.set_source_rgb(*th.weekend)
-                    cr.rectangle(x, y, cw, ch)
-                    cr.fill()
+                    fill_rect(p, x, y, cw, ch, qcolor(th.weekend))
                 if d == drag_target:
-                    cr.set_source_rgba(*th.accent, 0.18)
-                    cr.rectangle(x, y, cw, ch)
-                    cr.fill()
-                th.line(cr)
-                cr.rectangle(x, y, cw, 1)
-                cr.fill()
-                cr.rectangle(x, y, 1, ch)
-                cr.fill()
+                    fill_rect(p, x, y, cw, ch, qcolor(th.accent, 0.18))
+                fill_rect(p, x, y, cw, 1, line)
+                fill_rect(p, x, y, 1, ch, line)
                 alpha = 1.0 if d.month == self.anchor.month else 0.45
                 if d == today:
-                    cr.set_source_rgb(*th.accent)
-                    cr.arc(x + 16, y + 13, 11, 0, 6.2832)
-                    cr.fill()
-                    draw_text(cr, th, str(d.day), x + 4, y + 4, 24, size=9.5, bold=True,
-                              color=text_on(th.accent), align=Pango.Alignment.CENTER)
+                    circle(p, x + 16, y + 13, 11, qcolor(th.accent))
+                    draw_text(p, th, str(d.day), x + 4, y + 5, 24, size=9.5, bold=True,
+                              color=text_on(th.accent), align=CENTER)
                 else:
-                    draw_text(cr, th, str(d.day), x + 4, y + 4, 24, size=9.5, bold=True, alpha=alpha,
-                              align=Pango.Alignment.CENTER)
+                    draw_text(p, th, str(d.day), x + 4, y + 5, 24, size=9.5, bold=True, alpha=alpha, align=CENTER)
                 self.num_rects.append(((x + 2, y + 1, 28, 24), d))
                 items = per_day.get(d, [])
                 avail = int((ch - 28) // (self.CHIP_H + 2))
                 show = items if len(items) <= avail else items[:max(0, avail - 1)]
                 cy = y + 26
                 for o in show:
-                    self._chip(cr, th, o, x + 3, cy, cw - 6, d)
+                    self._chip(p, th, o, x + 3, cy, cw - 6, d)
                     self.chip_rects.append(((x + 3, cy, cw - 6, self.CHIP_H), o, d))
                     cy += self.CHIP_H + 2
                 if len(show) < len(items):
                     n = len(items) - len(show)
-                    draw_text(cr, th, f"+{n} more", x + 8, cy + 1, cw - 12, size=8, bold=True, alpha=0.7)
+                    draw_text(p, th, f"+{n} more", x + 8, cy + 1, cw - 12, size=8, bold=True, alpha=0.7)
                     self.more_rects.append(((x + 3, cy, cw - 6, self.CHIP_H), d))
 
-    def _chip(self, cr, th, o, x, y, w, d):
+    def _chip(self, p, th, o, x, y, w, d):
         rgb = hex_rgb(self.ctl.color_for(o.event))
         long_ = o.all_day or o.end - o.start >= timedelta(hours=24)
         title = o.event.title or "(no title)"
         if o.event.meet_url or o.event.kmeet_pending:
             title = "🎥 " + title
         if long_:
-            cr.set_source_rgba(*rgb, 0.55 if o.event.dirty else 0.9)
-            rounded(cr, x, y, w, self.CHIP_H, 4)
-            cr.fill()
-            draw_text(cr, th, title, x + 6, y + 1, w - 10, size=8.5, bold=True, color=text_on(rgb))
+            rounded(p, x, y, w, self.CHIP_H, 4, qcolor(rgb, 0.55 if o.event.dirty else 0.9))
+            draw_text(p, th, title, x + 6, y + 2, w - 10, size=8.5, bold=True, color=text_on(rgb))
         else:
-            cr.set_source_rgba(*rgb, 0.5 if o.event.dirty else 1)
-            cr.arc(x + 6, y + self.CHIP_H / 2, 3.5, 0, 6.2832)
-            cr.fill()
-            draw_text(cr, th, f"<b>{fmt_time(o.start)}</b> {GLib.markup_escape_text(title)}",
-                      x + 13, y + 1, w - 16, size=8.5, markup=True)
+            circle(p, x + 6, y + self.CHIP_H / 2, 3.5, qcolor(rgb, 0.5 if o.event.dirty else 1))
+            t = fmt_time(o.start)
+            draw_text(p, th, t, x + 13, y + 2, w - 16, size=8.5, bold=True)
+            tw = text_width(th, t + " ", size=8.5, bold=True)
+            draw_text(p, th, title, x + 13 + tw, y + 2, w - 16 - tw, size=8.5)
 
     @staticmethod
     def _inside(r, x, y):
@@ -633,44 +628,48 @@ class MonthView(Gtk.DrawingArea):
         return rx <= x <= rx + rw and ry <= y <= ry + rh
 
     def _press(self, w, ev):
-        if ev.button != 1:
-            return False
-        if ev.type == Gdk.EventType._2BUTTON_PRESS:
+        if not ev.left:
+            return
+        if ev.double:
             if not any(self._inside(r, ev.x, ev.y) for r, *_ in self.chip_rects):
                 d = self._cell(ev.x, ev.y)
                 self.drag = None
                 self.ctl.create_event(dt(d) + timedelta(hours=9), dt(d) + timedelta(hours=10), False)
-            return True
+            return
         for r, o, d in reversed(self.chip_rects):
             if self._inside(r, ev.x, ev.y):
                 self.drag = {"occ": o, "rect": r, "day0": self._cell(ev.x, ev.y), "x0": ev.x, "y0": ev.y,
                              "pos": (ev.x, ev.y), "moved": False, "editable": self.ctl.can_edit(o.event)}
-                return True
+                return
         for r, d in self.more_rects + self.num_rects:
             if self._inside(r, ev.x, ev.y):
                 self.ctl.goto_day(d)
-                return True
-        return True
+                return
 
     def _motion(self, w, ev):
-        if not self.drag or not self.drag["editable"]:
-            return False
+        if not self.drag:
+            hot = any(self._inside(r, ev.x, ev.y) for r, *_ in self.chip_rects + self.more_rects + self.num_rects)
+            if hot:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.unsetCursor()
+            return
+        if not self.drag["editable"]:
+            return
         if abs(ev.x - self.drag["x0"]) > 5 or abs(ev.y - self.drag["y0"]) > 5:
             self.drag["moved"] = True
         self.drag["pos"] = (ev.x, ev.y)
-        self.queue_draw()
-        return True
+        self.update()
 
     def _release(self, w, ev):
         d, self.drag = self.drag, None
         if not d:
-            return False
+            return
         if d["moved"]:
             shift = (self._cell(ev.x, ev.y) - d["day0"]).days
             if shift:
                 o = d["occ"]
                 self.ctl.move_occurrence(o, o.start + timedelta(days=shift), o.end + timedelta(days=shift))
-            self.queue_draw()
+            self.update()
         else:
-            self.ctl.show_event(d["occ"], self, rect(*d["rect"]))
-        return True
+            self.ctl.show_event(d["occ"], self, d["rect"])

@@ -1,6 +1,7 @@
-"""Drive the real app under Xvfb against the mock server and save screenshots.
+"""Drive the real app against the mock server and save screenshots.
 
-usage: xvfb-run -s "-screen 0 1400x900x24" python3 tests/ui_driver.py OUTDIR
+usage: QT_QPA_PLATFORM=offscreen python3 tests/ui_driver.py OUTDIR
+       (offscreen needs no display; under Xvfb or a real desktop leave QT_QPA_PLATFORM unset)
 """
 
 import os
@@ -11,11 +12,13 @@ from datetime import date, datetime, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "build/shots"
 os.makedirs(OUT, exist_ok=True)
 home = tempfile.mkdtemp()
 os.environ.update({"HOME": home, "XDG_CONFIG_HOME": f"{home}/.config", "XDG_DATA_HOME": f"{home}/.local/share",
-                   "TZ": "Europe/Copenhagen", "CALENDULA_TOKEN": "test-token", "GTK_THEME": os.environ.get("GTK_THEME", "Adwaita")})
+                   "CALENDULA_TOKEN": "test-token"})
+if os.name != "nt":   # Windows' C runtime cannot read IANA names in TZ: CI sets the system zone instead
+    os.environ["TZ"] = "Europe/Copenhagen"
 
 import runpy  # noqa: E402
 mock = runpy.run_path(os.path.join(ROOT, "tests", "mock_server.py"), run_name="mock")
@@ -47,27 +50,44 @@ importlib.reload(calendula.config)
 import calendula.api  # noqa: E402
 calendula.api.API_BASE = url
 
-import gi  # noqa: E402
-gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk, GLib  # noqa: E402
+from calendula.qt import QtCore, QtGui, QtWidgets, BINDING  # noqa: E402
 from calendula.app import CalendulaApp  # noqa: E402
-from calendula.model import Event, local_aware  # noqa: E402
 
-app = CalendulaApp()
+app = CalendulaApp(["calendula"])
+QtWidgets.QApplication.setStyle("Fusion")       # same look on every machine, so screenshots compare
+LIGHT = QtWidgets.QApplication.style().standardPalette()
+app.qapp.setPalette(LIGHT)
 steps = []
 errors = []
+win = lambda: app.window
 
 
-def shot(name, widget=None):
+def dark_palette():
+    p = QtGui.QPalette()
+    R = QtGui.QPalette.ColorRole
+    for role, c in ((R.Window, "#2b2b2b"), (R.WindowText, "#eeeeec"), (R.Base, "#1e1e1e"), (R.AlternateBase, "#2b2b2b"),
+                    (R.Text, "#eeeeec"), (R.Button, "#353535"), (R.ButtonText, "#eeeeec"), (R.Highlight, "#3584e4"),
+                    (R.HighlightedText, "#ffffff"), (R.ToolTipBase, "#353535"), (R.ToolTipText, "#eeeeec"),
+                    (R.PlaceholderText, "#9a9996"), (R.Mid, "#555555")):
+        p.setColor(role, QtGui.QColor(c))
+    return p
+
+
+def shot(name, widget=None, overlay=None):
     def f():
-        w = widget() if callable(widget) else (widget or app.window)
-        gw = w.get_window()
-        pb = Gdk.pixbuf_get_from_window(gw, 0, 0, gw.get_width(), gw.get_height())
-        pb.savev(os.path.join(OUT, name + ".png"), "png", [], [])
+        w = widget() if callable(widget) else (widget or win())
+        img = w.grab()
+        if overlay is not None:   # a popup is its own window: paint it where it sits over the main window
+            o = overlay()
+            if o is not None and o.isVisible():
+                p = QtGui.QPainter(img)
+                p.drawPixmap(w.mapFromGlobal(o.pos()), o.grab())
+                p.end()
+        img.save(os.path.join(OUT, name + ".png"))
     return f
 
 
-def step(fn, delay=700):
+def step(fn, delay=500):
     steps.append((fn, delay))
 
 
@@ -75,24 +95,25 @@ def run_steps(i=0):
     if i >= len(steps):
         srv.shutdown()
         app.quit()
-        return False
+        return
     fn, delay = steps[i]
     try:
         fn()
     except Exception:
         errors.append(traceback.format_exc())
         traceback.print_exc()
-    GLib.timeout_add(delay, run_steps, i + 1)
-    return False
+    QtCore.QTimer.singleShot(delay, lambda: run_steps(i + 1))
 
 
-win = lambda: app.window
+def view(key):
+    return lambda: win().view_buttons[key].setChecked(True)
+
 
 step(lambda: win().resize(1360, 860), 2500)        # wait for first sync
-step(lambda: win().view_buttons["week"].set_active(True), 600)
-step(lambda: win().view.scroll_to_hour(7), 400)
+step(view("week"), 400)
+step(lambda: win().view.scroll_to_hour(7), 300)
 step(shot("1-week"))
-step(lambda: win().view_buttons["workweek"].set_active(True), 600)
+step(view("workweek"), 400)
 
 
 def check_workweek():
@@ -106,31 +127,82 @@ def check_workweek():
 
 
 step(check_workweek, 300)
-step(lambda: win().view.scroll_to_hour(7), 400)
+step(lambda: win().view.scroll_to_hour(7), 300)
 step(shot("1b-workweek"))
-step(lambda: os.system(f"import -window root {OUT}/0-root.png"), 1500)
-step(lambda: win().view_buttons["month"].set_active(True))
+step(view("month"))
 step(shot("2-month"))
 step(lambda: win().goto_day(monday + timedelta(days=1)))
-step(lambda: win().view.scroll_to_hour(8), 400)
+step(lambda: win().view.scroll_to_hour(8), 300)
 step(shot("3-day"))
 
 
 def open_popover():
     w = win()
-    w.view_buttons["week"].set_active(True)
+    w.view_buttons["week"].setChecked(True)
     w.view.refresh()
+    w.view.scroll_to_hour(8)
     occ = [o for o in w.occurrences(*w.view.range()) if o.event.title == "Project review"][0]
     v = w.view
     seg = [s for s in v.segs if s.occ.event.title == "Project review"][0]
-    from calendula.ui.common import rect
-    w.view.scroll_to_hour(8)
-    w.show_event(occ, v.grid, rect(*v.seg_rect(seg)))
+    w.show_event(occ, v.grid, v.seg_rect(seg))
 
 
-step(open_popover, 900)
-step(shot("4-popover"))
-step(lambda: win()._popover.popdown(), 400)
+step(open_popover, 700)
+step(shot("4-popover", overlay=lambda: win()._popover))
+step(lambda: win()._popover.popdown(), 300)
+
+
+def mouse(widget, kind, x, y, buttons=True):
+    """Send a real Qt mouse event to a view canvas."""
+    T = QtCore.QEvent.Type
+    etype = {"press": T.MouseButtonPress, "move": T.MouseMove, "release": T.MouseButtonRelease}[kind]
+    left = QtCore.Qt.MouseButton.LeftButton
+    pos = QtCore.QPointF(x, y)
+    ev = QtGui.QMouseEvent(etype, pos, QtCore.QPointF(widget.mapToGlobal(pos.toPoint())),
+                           QtCore.Qt.MouseButton.NoButton if kind == "move" else left,
+                           left if (buttons and kind != "release") else QtCore.Qt.MouseButton.NoButton,
+                           QtCore.Qt.KeyboardModifier.NoModifier)
+    QtWidgets.QApplication.sendEvent(widget, ev)
+
+
+def dentist():
+    v = win().view
+    seg = [s for s in v.segs if s.occ.event.title == "Dentist"][0]
+    x, y, w, h = v.seg_rect(seg)
+    return v, seg, x + w / 2, y + 10
+
+
+def click_event():
+    win().view_buttons["week"].setChecked(True)
+    win().view.refresh()
+    v, seg, x, y = dentist()
+    mouse(v.grid, "press", x, y)
+    mouse(v.grid, "release", x, y)
+    pop = win()._popover
+    if not (pop and pop.isVisible() and pop.occ.event.title == "Dentist"):
+        errors.append("clicking an event did not open its details popup")
+    else:
+        pop.popdown()
+
+
+def drag_event():
+    v, seg, x, y = dentist()
+    start = seg.occ.start
+    mouse(v.grid, "press", x, y)
+    for i in range(1, 6):                       # one hour down, in steps
+        mouse(v.grid, "move", x, y + i * v.HOUR_H / 5)
+    mouse(v.grid, "release", x, y + v.HOUR_H)
+    ev = [e for e in app.store.events() if e.title == "Dentist"][0]
+    from calendula.model import to_local_naive
+    moved = to_local_naive(ev.start)
+    if moved != start + timedelta(hours=1):
+        errors.append(f"dragging Dentist one hour down moved it to {moved}, expected {start + timedelta(hours=1)}")
+
+
+step(click_event, 400)
+step(drag_event, 400)
+step(lambda: (win().view.refresh(), win().view.scroll_to_hour(13)), 400)
+step(shot("4b-week-after-drag"))
 
 
 def open_editor():
@@ -138,23 +210,21 @@ def open_editor():
     s = datetime.combine(monday + timedelta(days=3), datetime.min.time()) + timedelta(hours=14)
 
     def later():
-        dlgs = [t for t in Gtk.Window.list_toplevels() if t.get_visible() and t.__class__.__name__ == "EventEditor"]
-        dlg = dlgs[0]
-        dlg.title.set_text("Design sync with Anna")
-        dlg.location.set_text("kMeet")
+        dlg = w.editor
+        dlg.title.setText("Design sync with Anna")
+        dlg.location.setText("kMeet")
         dlg._add_email("anna@example.com")
         dlg.repeat.set_active_id("weekly")
-        dlg.kopts["lobby_enabled"].set_active(True)
-        GLib.timeout_add(500, lambda: (shot("5-editor", dlg)(), False)[1])
-        GLib.timeout_add(900, lambda: (dlg.response(Gtk.ResponseType.OK), False)[1])
-        return False
-    GLib.timeout_add(600, later)
-    w.create_event(s, s + timedelta(minutes=45), False, with_kmeet=True)
+        dlg.kopts["lobby_enabled"].setChecked(True)
+        QtCore.QTimer.singleShot(400, shot("5-editor", dlg))
+        QtCore.QTimer.singleShot(800, dlg.accept)
+    QtCore.QTimer.singleShot(500, later)
+    w.create_event(s, s + timedelta(minutes=45), False, with_kmeet=True)   # runs the dialog's own loop
 
 
 step(open_editor, 800)
 step(lambda: None, 3000)                           # let sync push the kMeet room
-step(lambda: (win().view.refresh(), win().view.scroll_to_hour(7)), 600)
+step(lambda: (win().view.refresh(), win().view.scroll_to_hour(7)), 500)
 step(shot("6-week-after-create"))
 
 
@@ -164,21 +234,19 @@ def check_created():
     e = created[0]
     print("SERVER EVENT:", {k: e.get(k) for k in ("start", "end", "rrule", "meet_room_url", "notifyAttendees")})
     print("ATTENDEES:", [a["address"] for a in e["attendees"]])
-    rooms = [l for l in fake.log if l[1] == "/1/kmeet/rooms"]
+    rooms = [entry for entry in fake.log if entry[1] == "/1/kmeet/rooms"]
+    assert rooms, "kMeet room not created"
     print("ROOM OPTIONS:", rooms[0][3]["options"])
+    assert rooms[0][3]["options"].get("lobby_enabled") is True, "lobby option lost"
 
 
 step(check_created, 300)
-
-
-def dark():
-    s = Gtk.Settings.get_default()
-    s.set_property("gtk-application-prefer-dark-theme", True)
-
-
-step(dark, 800)
-step(lambda: win().view_buttons["month"].set_active(True), 600)
+step(lambda: app.qapp.setPalette(dark_palette()), 500)
+step(view("month"), 400)
 step(shot("7-month-dark"))
+step(view("week"), 400)
+step(lambda: win().view.scroll_to_hour(7), 300)
+step(shot("7b-week-dark"))
 
 
 def offline_edit():
@@ -190,18 +258,13 @@ def offline_edit():
 
 step(offline_edit, 1500)
 step(lambda: win().set_status(app.engine.status), 300)
-step(lambda: (Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", False),
-              win().view_buttons["week"].set_active(True)), 600)
+step(lambda: (app.qapp.setPalette(LIGHT), win().view_buttons["week"].setChecked(True)), 500)
 step(shot("8-offline"))
 
-
-def startup():
-    app.window or app.activate()
-    GLib.timeout_add(500, run_steps)
-
-
-GLib.timeout_add(1500, run_steps)
-app.run(["calendula"])
+QtCore.QTimer.singleShot(1500, run_steps)
+code = app.run(["calendula"])
+print("BINDING:", BINDING)
 print("ERRORS:", len(errors))
 for e in errors:
     print(e)
+sys.exit(1 if errors else code)

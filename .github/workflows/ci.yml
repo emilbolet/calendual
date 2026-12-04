@@ -1,4 +1,4 @@
-# make test on every push to any branch, in the system Pythons the app supports.
+# make test + the scripted UI run on every push to any branch.
 # Also called by release.yml before building a release.
 name: CI
 
@@ -11,10 +11,12 @@ permissions:
   contents: read
 
 jobs:
+  # Linux: the system Pythons the .deb supports, with PyQt6 from apt (what the .deb depends on).
   test:
     name: Test (${{ matrix.image }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         # 22.04 = Python 3.10 (Mint 21), 24.04 = Python 3.12 (Mint 22)
         image: ["ubuntu:22.04", "ubuntu:24.04"]
@@ -24,12 +26,19 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q make python3 python3-dateutil tzdata
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q make python3 python3-dateutil tzdata \
+            python3-pyqt6 libqt6svg6 python3-gi gir1.2-notify-0.7 gir1.2-secret-1 fonts-dejavu-core
       - run: make test
+      - run: make ui-check
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: shots-${{ strategy.job-index }}-linux
+          path: build/shots
 
-  # The toolkit-free core (api, model, store, sync) and calendula/system on Windows and macOS.
+  # Windows and macOS: Python from python.org with PySide6, as the bundled apps will ship.
   test-other-os:
-    name: Core tests (${{ matrix.os }})
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -41,9 +50,18 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: python -m pip install python-dateutil tzdata
+        run: python -m pip install python-dateutil tzdata PySide6-Essentials
       - name: Use the test time zone (Windows)
         if: runner.os == 'Windows'
         run: tzutil /s "Romance Standard Time"
-      - name: Test
+      - name: Unit and sync tests
         run: python -m unittest tests.test_sync tests.test_system -v
+      - name: UI run
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tests/ui_driver.py build/shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: build/shots
