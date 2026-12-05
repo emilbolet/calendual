@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta
 
 from ..qt import QtCore, QtWidgets, Qt
-from .common import (Theme, hex_rgb, text_on, qcolor, painter, fill_rect, rounded, circle, draw_text,
+from .common import (Theme, line_height, hex_rgb, text_on, qcolor, painter, fill_rect, rounded, circle, draw_text,
                      text_width, fmt_time, fmt_date, CENTER, RIGHT)
 
 
@@ -362,23 +362,27 @@ class TimeGridView(QtWidgets.QWidget):
         fg = text_on(rgb)
         title = o.event.title or "(no title)"
         if o.event.meet_url or o.event.kmeet_pending:
-            title = "🎥 " + title
+            title = "🎥\u00a0" + title  # no-break space: the camera stays with the first word
         if o.event.is_recurring:
             title += " ⟳"
         start, end = start or o.start, end or o.end
         if h < 34:
             draw_text(p, th, f"{title}  {fmt_time(start)}", x + 5, y + 2, w - 8, size=8.5, bold=True, color=fg)
             return
-        draw_text(p, th, title, x + 5, y + 3, w - 8, h - 22, size=8.5, bold=True, color=fg, wrap=True)
+        # Title lines from the top, the time (and place) at the bottom; both in whole lines, so a
+        # wrapped title never runs into the time line. No room for both: the title wins.
         sub = f"{fmt_time(start)} – {fmt_time(end)}"
         if o.event.location:
             sub += f" · {o.event.location}"
-        lines = 1 if h < 60 else 2
-        if lines == 1:
-            draw_text(p, th, sub, x + 5, y + h - 19, w - 8, size=8, color=fg, alpha=0.9)
-        else:
-            draw_text(p, th, sub, x + 5, y + h - 4 - 15 * lines, w - 8, 15 * lines, size=8, color=fg,
-                      alpha=0.9, wrap=True)
+        tlh, slh = line_height(th, 8.5, True), line_height(th, 8)
+        sub_lines = 1 if h < 60 else 2
+        title_lines = int((h - 7 - slh * sub_lines) // tlh)
+        if title_lines < 1:
+            sub_lines, title_lines = 0, max(1, int((h - 6) // tlh))
+        draw_text(p, th, title, x + 5, y + 3, w - 8, size=8.5, bold=True, color=fg, max_lines=title_lines)
+        if sub_lines:
+            draw_text(p, th, sub, x + 5, y + h - 4 - slh * sub_lines, w - 8, size=8, color=fg, alpha=0.9,
+                      max_lines=sub_lines)
 
     # -- grid interaction ------------------------------------------------------------------
     def _hit(self, x, y):
@@ -611,7 +615,7 @@ class MonthView(Canvas):
         long_ = o.all_day or o.end - o.start >= timedelta(hours=24)
         title = o.event.title or "(no title)"
         if o.event.meet_url or o.event.kmeet_pending:
-            title = "🎥 " + title
+            title = "🎥\u00a0" + title  # no-break space: the camera stays with the first word
         if long_:
             rounded(p, x, y, w, self.CHIP_H, 4, qcolor(rgb, 0.55 if o.event.dirty else 0.9))
             draw_text(p, th, title, x + 6, y + 2, w - 10, size=8.5, bold=True, color=text_on(rgb))

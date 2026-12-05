@@ -1,5 +1,11 @@
 """Shared drawing helpers: theme colours, text, rounded boxes, date formats."""
 
+import configparser
+import functools
+import os
+import re
+import sys
+
 from ..qt import QtCore, QtGui, QtWidgets, Qt, flag
 
 FALLBACK_COLOR = "#3584e4"
@@ -91,15 +97,51 @@ def _font(theme, size=None, bold=False):
 LEFT, CENTER, RIGHT = Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignHCenter, Qt.AlignmentFlag.AlignRight
 
 
+def wrap_lines(fm, text, w, max_lines):
+    """Greedy word wrap of text into at most max_lines lines no wider than w; the last line is elided
+    when the text does not fit. A word wider than w is elided on its own line."""
+    elide = Qt.TextElideMode.ElideRight
+    words = [wd for wd in text.replace("\n", " ").split(" ") if wd]  # not split(): keep no-break spaces
+    lines, cur = [], ""
+    for i, word in enumerate(words):
+        cand = f"{cur} {word}" if cur else word
+        if not cur or fm.horizontalAdvance(cand) <= w:
+            cur = cand
+            continue
+        lines.append(cur)
+        if len(lines) == max_lines:
+            break
+        cur = word
+    else:
+        if cur:
+            lines.append(cur)
+        return [fm.elidedText(ln, elide, w) for ln in lines]
+    # ran out of lines: the last one carries the rest of the text, elided
+    lines[-1] = fm.elidedText(" ".join([lines[-1]] + words[i:]), elide, w)
+    return [fm.elidedText(ln, elide, w) for ln in lines]
+
+
+def line_height(theme, size=None, bold=False):
+    return QtGui.QFontMetricsF(_font(theme, size, bold)).height()
+
+
 def draw_text(p, theme, text, x, y, w=None, h=None, size=None, bold=False, color=None,
-              align=LEFT, wrap=False, alpha=1.0):
+              align=LEFT, wrap=False, alpha=1.0, max_lines=None):
     """Text with its top-left at (x, y). One line, elided to w, unless wrap: then it wraps inside w x h
-    (clipped). Returns (width, height) of what was drawn."""
+    (clipped), or, with max_lines, into at most that many whole lines with the last one elided.
+    Returns (width, height) of what was drawn."""
     f = _font(theme, size, bold)
     fm = QtGui.QFontMetricsF(f)
     p.save()
     p.setFont(f)
     p.setPen(qcolor(color or theme.fg, alpha))
+    if max_lines is not None and w is not None:
+        lines = wrap_lines(fm, text, max(1, w), max(1, max_lines))
+        for n, ln in enumerate(lines):
+            p.drawText(QtCore.QRectF(x, y + n * fm.height(), max(1, w), fm.height() + 2),
+                       flag(align, Qt.AlignmentFlag.AlignTop), ln)
+        p.restore()
+        return max((fm.horizontalAdvance(ln) for ln in lines), default=0), len(lines) * fm.height()
     if w is None:
         p.drawText(QtCore.QPointF(x, y + fm.ascent()), text)
         p.restore()
@@ -162,9 +204,118 @@ def error_style(widget):
     return widget
 
 
+def _read_theme(name, paths):
+    """(Inherits, Directories) of an icon theme's index.theme, or None if it is not installed."""
+    for base in paths:
+        index = os.path.join(base, name, "index.theme")
+        if os.path.isfile(index):
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                cp.read(index, encoding="utf-8")
+                get = lambda key: [x.strip() for x in cp.get("Icon Theme", key, fallback="").split(",")
+                                   if x.strip()]
+                return get("Inherits"), get("Directories") + get("ScaledDirectories")
+            except (configparser.Error, UnicodeDecodeError):
+                return [], []
+    return None
+
+
+def _theme_chain(name, paths, seen):
+    """[(theme, directories)] for the icon theme and everything it inherits, depth first (freedesktop)."""
+    if name in seen:
+        return []
+    seen.add(name)
+    info = _read_theme(name, paths)
+    if info is None:
+        return []
+    parents, dirs = info
+    out = [(name, dirs)]
+    for parent in parents:
+        out += _theme_chain(parent, paths, seen)
+    return out
+
+
+@functools.lru_cache(maxsize=4)
+def _icon_themes(name, paths):
+    seen = set()
+    return _theme_chain(name, paths, seen) + _theme_chain("hicolor", paths, seen)
+
+
+@functools.lru_cache(maxsize=None)
+def _symbolic_svg(name):
+    """SVG bytes of a GTK symbolic icon from the current icon theme or one it inherits. Qt 6.4 does not
+    find most of these, so a lookup by name falls back to Mint-Y's legacy full-colour icons, which look
+    washed out in a toolbar."""
+    if not sys.platform.startswith("linux") or not name.endswith("-symbolic"):
+        return None
+    paths = tuple(p for p in QtGui.QIcon.themeSearchPaths() if not p.startswith(":"))
+    for theme, dirs in _icon_themes(QtGui.QIcon.themeName() or "hicolor", paths):
+        for d in dirs:
+            for base in paths:
+                path = os.path.join(base, theme, d, name + ".svg")
+                if os.path.isfile(path):
+                    try:
+                        with open(path, "rb") as f:
+                            return f.read()
+                    except OSError:
+                        pass
+    return None
+
+
+_HEX = re.compile(rb"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+
+
+class SymbolicIconEngine(QtGui.QIconEngine):
+    """A GTK symbolic SVG drawn in the palette's text colour at paint time, as GTK does, so it follows
+    light and dark themes without being rebuilt."""
+
+    def __init__(self, svg):
+        super().__init__()
+        self._svg = svg
+        self._cache = {}
+
+    def _colored(self, mode):
+        group = (QtGui.QPalette.ColorGroup.Disabled if mode == QtGui.QIcon.Mode.Disabled
+                 else QtGui.QPalette.ColorGroup.Active)
+        col = QtWidgets.QApplication.palette().color(group, QtGui.QPalette.ColorRole.WindowText).name()
+        data = _HEX.sub(col.encode(), self._svg)
+        if data == self._svg:  # no colour given: the default fill is black
+            data = data.replace(b"<svg", f'<svg fill="{col}"'.encode(), 1)
+        return col, data
+
+    def pixmap(self, size, mode, state):
+        col, data = self._colored(mode)
+        key = (size.width(), size.height(), col)
+        if key not in self._cache:
+            buf = QtCore.QBuffer()
+            buf.setData(QtCore.QByteArray(data))
+            buf.open(QtCore.QIODevice.OpenModeFlag.ReadOnly)
+            reader = QtGui.QImageReader(buf, QtCore.QByteArray(b"svg"))
+            reader.setScaledSize(size)
+            img = reader.read()
+            pm = QtGui.QPixmap.fromImage(img) if not img.isNull() else QtGui.QPixmap(size)
+            if img.isNull():
+                pm.fill(Qt.GlobalColor.transparent)
+            self._cache[key] = pm
+        return QtGui.QPixmap(self._cache[key])
+
+    def paint(self, painter, rect, mode, state):
+        dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0
+        pm = self.pixmap(QtCore.QSize(round(rect.width() * dpr), round(rect.height() * dpr)), mode, state)
+        pm.setDevicePixelRatio(dpr)
+        painter.drawPixmap(rect, pm)
+
+    def clone(self):
+        return SymbolicIconEngine(self._svg)
+
+
 def themed_icon(names, fallback=None):
-    """First icon theme name that exists (Linux), else a QStyle standard icon (Windows / macOS)."""
+    """First icon theme name that exists (Linux), else a QStyle standard icon (Windows / macOS).
+    GTK symbolic names are drawn in the palette's text colour."""
     for n in names:
+        svg = _symbolic_svg(n)
+        if svg:
+            return QtGui.QIcon(SymbolicIconEngine(svg))
         if QtGui.QIcon.hasThemeIcon(n):
             return QtGui.QIcon.fromTheme(n)
     if fallback is not None:

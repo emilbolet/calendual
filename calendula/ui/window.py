@@ -1,5 +1,6 @@
 """Main window: toolbar, sidebar with calendars, and the day/week/month views."""
 
+import sys
 from datetime import date, datetime, timedelta
 
 from .. import APP_NAME, secrets
@@ -73,6 +74,8 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.toggleViewAction().setEnabled(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        if sys.platform.startswith("linux"):
+            tb.setIconSize(QtCore.QSize(16, 16))  # GTK size for symbolic icons; Qt would scale them to 24
         self.addToolBar(tb)
         self.setUnifiedTitleAndToolBarOnMac(True)
 
@@ -169,6 +172,12 @@ class MainWindow(QtWidgets.QMainWindow):
         sl.setSpacing(6)
         self.mini = QtWidgets.QCalendarWidget()
         self.mini.setVerticalHeaderFormat(QtWidgets.QCalendarWidget.VerticalHeaderFormat.ISOWeekNumbers)
+        for child, names in (("qt_calendar_prevmonth", ["go-previous-symbolic"]),
+                             ("qt_calendar_nextmonth", ["go-next-symbolic"])):
+            btn = self.mini.findChild(QtWidgets.QToolButton, child)
+            icon = themed_icon(names)
+            if btn is not None and not icon.isNull():
+                btn.setIcon(icon)
         self.mini.setGridVisible(False)
         self.mini.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.mini.selectionChanged.connect(self._mini_picked)
